@@ -2,6 +2,17 @@
 
 **English** · [Русский](CHANGELOG.ru.md)
 
+## 1.8.6-host.1
+
+The Watcher firmware stays at 1.8.6. This source release updates the host and setup tools.
+
+- Try [local speech](docs/first-run.md) before pairing. Connect a configured Hermes profile separately and opt into [macOS login startup](docs/autostart.md) if desired.
+- Keep each profile's notes, pairing and photos in its own state directory. Enable optional permissions explicitly for each launch.
+- Ask about a project using common Russian case forms or aliases. Ambiguous requests require clarification before dispatch.
+- [Identify the board](firmware/start.md) and screen two private backups before considering an upgrade. A factory conversion is still unverified.
+
+On macOS, the host test used real Silero, Opus and Whisper with a synthetic question. An isolated Hermes client used a loopback model stub. No fresh device, production account or real login job was used to validate this release.
+
 ## 1.8.6
 
 First source distribution of Robot (Watcher) + Hermes. The version follows the Watcher application.

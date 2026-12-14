@@ -3,7 +3,13 @@
 from __future__ import annotations
 import re
 from voice_team import ROSTER, current_team, find_members, _PRIVATE
-from voice_projects import project_context, project_id, is_project_query, project_catalog
+from voice_projects import (
+    project_ids,
+    project_context,
+    project_id,
+    is_project_query,
+    project_catalog,
+)
 from voice_queue import handoff, configuration, recipients, snapshot
 
 DIRECT_RULES = """Ты голосовой помощник на Watcher. Отвечай по-русски от первого лица.
@@ -118,6 +124,9 @@ def select(request, history, canonical, web, *, skip=False, owner=False):
         return "private", [], _RESTRICT
     if skip:
         return "chat", [], None
+    matches = project_ids(q)
+    if len(matches) > 1:
+        return "clarify", [], "Нашёл несколько проектов. Назови идентификатор одного из них."
     from voice_consult import consult
 
     response = consult(request, history)
@@ -200,7 +209,7 @@ def select(request, history, canonical, web, *, skip=False, owner=False):
         q,
     ):
         return "private", [], _RESTRICT
-    project = project_id(q)
+    project = matches[0] if matches else None
     if not project and re.search(
         r"\b(?:в нем|по нему|в этом проекте|по этому проекту|там решили|по нему решили|что мы решили|а что решили|на чем остановились|что решили по проекту)\b",
         q,

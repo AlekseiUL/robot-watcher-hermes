@@ -2,11 +2,13 @@
 
 **English** · [Русский](setup.ru.md)
 
+For the wizard installation, follow [first run](first-run.md). The commands below use the manual Python environment.
+
 Use an always-on host on the same trusted private IPv4 /24 as the Watcher. The reference host runs macOS. The Python bridge uses POSIX process groups and file permissions. Use Python 3.12 or 3.13 for the bridge and a separate environment for the speech model. The firmware build needs [its own ESP-IDF environment](../firmware/README.md).
 
 ## 1. Check the bridge without a device
 
-From the repository root, follow the [quick start](../README.md#quick-start). Keep the bridge environment active for all `bridge/watcher.py` commands. Use another terminal for Whisper. Keep model downloads and all state outside the checkout.
+From the repository root, follow the [manual setup](../README.md#manual-setup-and-developer-tests). Keep the bridge environment active for all `bridge/watcher.py` commands. Use another terminal for Whisper. Keep model downloads and all state outside the checkout.
 
 ## 2. Select a Hermes profile
 

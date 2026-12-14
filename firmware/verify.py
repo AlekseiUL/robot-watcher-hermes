@@ -64,9 +64,22 @@ def build():
 
 
 def backup(path, readback=None):
+    # Share the offline reader's permissions, size and no-follow checks. Import it
+    # here because inspect_backup itself uses this module's image validator.
+    from inspect_backup import Stop, load
+
+    try:
+        original_id, data = load(path)
+        if readback is not None:
+            current_id, current = load(readback)
+            # Identity comes from the opened descriptors. Byte equality is fine.
+            check(original_id != current_id, "supply a separate readback file")
+    except Stop as exc:
+        raise SystemExit(f"Check failed: {exc}") from None
+    except (OSError, RuntimeError, ValueError):
+        raise SystemExit("Check failed: cannot safely read the private flash files") from None
+
     # This check covers only the original 1.8.5 layout with one valid boot record.
-    check(path.stat().st_size == 32 * 1024 * 1024, "expected 32 MiB flash")
-    data = path.read_bytes()
     table = Path("build/partition_table/partition-table.bin").read_bytes()
     models = Path("build/srmodels/srmodels.bin").read_bytes()
     check(len(table) == 0xc00 and table == data[0x8000:0x8c00], "partition layout differs")
@@ -82,8 +95,6 @@ def backup(path, readback=None):
     check(data[0xe00000:0x1a00000] == bytes([255]) * APP_SPAN, "second slot in use")
     print("Original layout, models, boot records and app hash match. Check hardware separately.")
     if readback is not None:
-        check(readback.stat().st_size == len(data), "expected a fresh 32 MiB flash read")
-        current = readback.read_bytes()
         check(current[0x8000:0x8c00] == table, "partition table changed")
         check(current[0x200000:0xe00000] == original, "original slot changed")
         print("Partition table and entire ota_0 are unchanged. Verify the active slot separately.")

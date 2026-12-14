@@ -55,6 +55,16 @@ def doctor():
             == 0
         )
 
+    managed = os.environ.get("WATCHER_WHISPER_MODEL")
+
+    def recognizer():
+        if not managed:
+            return whisper()
+        from watcher_login import _server
+
+        path = Path(managed)
+        return _server() and path.is_file() and path.stat().st_size > 0
+
     checks = [
         (
             "bridge packages",
@@ -67,7 +77,7 @@ def doctor():
             "voice Python",
             lambda: interpreter("WATCHER_TTS_PYTHON", "import torch, soundfile, omegaconf, numpy"),
         ),
-        ("Whisper TCP listener", whisper),
+        ("Whisper files (managed)" if managed else "Whisper TCP listener", recognizer),
         ("Hermes checkout", lambda: (RUNTIME / "run_agent.py").is_file()),
         ("Hermes profile", lambda: (PROFILE_HOME / "config.yaml").is_file()),
         (
@@ -80,6 +90,13 @@ def doctor():
         ("workspace", WORKSPACE.is_dir),
     ]
     failed = False
+    if flag("WATCHER_LOCAL_ONLY"):
+        print("Local audio mode. Hermes and device readiness are not checked.")
+        checks = [
+            (label, check)
+            for label, check in checks
+            if not label.startswith("Hermes") and label != "pairing"
+        ]
     for label, check in checks:
         try:
             ok = bool(check())
@@ -89,6 +106,7 @@ def doctor():
         failed |= not ok
     for key in ("WATCHER_PROFILE_TOOLS", "WATCHER_ENABLE_TEAM", "WATCHER_ENABLE_TELEGRAM"):
         print(key, "on" if flag(key) else "off")
+    print("Inventory only. Run self-test for a real audio check.")
     return int(failed)
 
 
@@ -102,7 +120,32 @@ def main():
     pair.add_argument("--host", required=True)
     pair.add_argument("--port", type=int, default=18865)
     commands.add_parser("install-voice").add_argument("package", type=Path)
+    import voice_preflight
+    import watcher_login
+
+    voice_preflight.add_arguments(
+        commands.add_parser("self-test", help="Test speech without pairing")
+    )
+    watcher_login.add_arguments(
+        commands.add_parser("login", help="Control foreground or login startup")
+    )
     args = parser.parse_args()
+    if args.command == "login":
+        return watcher_login.run(args)
+    if args.command == "self-test":
+        # Do not pass diagnostic credentials to the recognizer.
+        key = os.environ.pop("WATCHER_TEST_API_KEY", None)
+        try:
+            with watcher_login.local_asr():
+                if key and args.with_hermes:
+                    os.environ["WATCHER_TEST_API_KEY"] = key
+                return voice_preflight.run(args)
+        except watcher_login.SetupError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        finally:
+            if key is not None:
+                os.environ["WATCHER_TEST_API_KEY"] = key
     if args.command == "pair":
         if not sys.stdin.isatty():
             raise ValueError("Pair from a private interactive terminal")

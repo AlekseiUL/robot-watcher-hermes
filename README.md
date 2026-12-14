@@ -1,6 +1,6 @@
 # Robot (Watcher) + Hermes
 
-**English** · [Русский](README.ru.md) · [Quick start](#quick-start) · [Hardware](firmware/README.md) · [Voice setup](docs/setup.md) · [Privacy](SECURITY.md) · [Useful links](#useful-links)
+**English** · [Русский](README.ru.md) · [First run](#first-run) · [Manual setup](#manual-setup-and-developer-tests) · [Hardware](firmware/README.md) · [Voice setup](docs/setup.md) · [Privacy](SECURITY.md) · [Useful links](#useful-links)
 
 ![Robot (Watcher) + Hermes](docs/assets/hero.svg)
 
@@ -20,6 +20,16 @@
 
 *LVGL renders from the firmware with fictional dialogue. The voice interface and captions are in Russian.*
 
+## First run
+
+[Install the computer side](docs/first-run.md) · [Check your board](firmware/start.md) · [Test speech](docs/self-test.md) · [Start at login](docs/autostart.md)
+
+On a prepared Mac, run `./setup.sh` from this folder. Leave the profile blank to try local speech without an account. Run `./watcher self-test` to verify actual audio before pairing. It does not listen to your microphone. The wizard does not flash the device, install Hermes itself or turn on remote tools.
+
+**Factory Seeed owners should start with [device identification](firmware/start.md).** The firmware upgrade requires a compatible Xiaozhi 1.8.5 layout. A verified conversion from a factory system is still unavailable.
+
+For help from an AI agent, open this repository in Codex or Hermes and ask it to follow [AGENTS.md](AGENTS.md). Start with host checks only.
+
 ## What you can do
 
 | Say this to the Watcher | What happens |
@@ -33,7 +43,9 @@
 
 A short tap or wheel click starts a conversation, interrupts a spoken reply or closes listening, depending on the current state. Turn the wheel for volume. Wait for **Слушаю** before speaking after an interruption. Hands-free interruption during playback is unavailable. A long press on the wheel can reset device settings.
 
-## Quick start
+## Manual setup and developer tests
+
+If you used the wizard, continue with [first run](docs/first-run.md). The steps below are an alternative installation. Avoid duplicate pairing and speech servers.
 
 Start with an offline check on a Mac with Python 3.12 or 3.13. Run these commands from the repository root. For Python 3.12, use `python3.12` when creating the environment. On Ubuntu, install `libopus0` and `ffmpeg` with your package manager and skip the Homebrew command.
 

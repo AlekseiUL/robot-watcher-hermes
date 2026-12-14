@@ -4,6 +4,8 @@
 
 The bridge reads a small local workspace on each relevant turn. It also supports a Hermes Kanban board for questions, assignments and verified replies. You can use the notes without a board or Telegram. The sample entries are fictional and all workers start with dispatch disabled.
 
+The [wizard](first-run.md) already creates a private `workspace` with examples. Skip the copy step and select permissions through `./watcher`.
+
 ## Try the sample
 
 From the repository root, copy the [example workspace](../examples/workspace/) to a new private directory. Use the same absolute `WATCHER_WORKSPACE` in the service environment.
@@ -25,7 +27,7 @@ Use a permanent directory outside the repository for actual notes. Keep the work
 | `owner/projects/<id>/README.md` | Additional projects for the trusted profile | «Что в проекте Эскиз?» |
 | `team.json` | Role descriptions and spoken names | «Кто в команде?» |
 
-Use unique lowercase ASCII project IDs with digits, hyphens or underscores, starting with a letter or digit. The first `#` heading gives a project its spoken name. The reader matches the title or ID as a whole phrase. It can use the last named shared project for a follow-up. A verified result means the bridge read the original file. The maintainer is responsible for keeping the contents accurate.
+Use unique lowercase ASCII project IDs with digits, hyphens or underscores, starting with a letter or digit. The first `#` heading gives a project its spoken name. The reader matches a title or ID as a whole phrase. It recognizes common singular forms of single Russian nouns in topic questions, including «Расскажи об Орбите». For irregular names put up to 16 literal variants in `projects/<id>/aliases.json`, for example `["Путь звезды", "Пути звезды"]`. Keep the array under 4096 bytes. A request matching multiple shared projects requires clarification before assignment. It can use the last named shared project for a follow-up. A verified result means the bridge read the original file. The maintainer is responsible for keeping the contents accurate.
 
 Notes are UTF-8 Markdown, at most 64 KiB each. The reader considers up to 64 visible entries per directory, skips symlinks and hidden files, and returns short excerpts. Put the main facts near the top. Keyword matching is local and literal. This portable layout replaces the deployment's private index and project registry. It needs no indexing server.
 

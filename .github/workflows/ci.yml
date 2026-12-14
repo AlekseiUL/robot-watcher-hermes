@@ -27,6 +27,8 @@ jobs:
         run: ./scripts/test.sh
       - name: Simulate one update without a board
         run: python -B firmware/test_update.py
+      - name: Test the setup wizard offline
+        run: python -B scripts/test_setup.py
       - name: Validate documentation and examples
         run: python scripts/check_docs.py
   firmware:

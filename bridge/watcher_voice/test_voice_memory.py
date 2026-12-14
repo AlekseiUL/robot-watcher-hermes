@@ -94,6 +94,32 @@ class WorkspaceTests(unittest.TestCase):
         self.note("projects/test/README.md", "# Орбита\nТёзка.")
         self.assertEqual(projects.project_lookup("Орбита")["status"], "clarify")
 
+    def test_russian_cases_and_boundaries(self):
+        for text in ("Расскажи об Орбите", "Для Орбиты", "Про Орбиту", "С Орбитой"):
+            self.assertEqual(projects.project_id(text), "orbit")
+            self.assertEqual(self.select(text)[0], "project")
+        for text in ("Об Орбитальном", "Орбитами", "Об орбите-2", "Предорбите", "из Эскиза"):
+            self.assertIsNone(projects.project_id(text))
+        self.assertEqual(owner_project_lookup("из Эскиза")["status"], "verified")
+
+    def test_ambiguous_projects_never_dispatch(self):
+        self.note("projects/twin/README.md", "# Орбите")
+        self.assertEqual(projects.project_lookup("Об Орбите")["status"], "clarify")
+        with patch.object(work, "handoff") as handoff:
+            result = self.select("Поручи исследователю подготовить план об Орбите")
+            self.assertEqual(result[0], "clarify")
+            handoff.assert_not_called()
+
+    def test_explicit_aliases_are_bounded_local_phrases(self):
+        alias = self.note("projects/orbit/aliases.json", '["Путь звезды", ".*", "../draft"]')
+        self.assertEqual(projects.project_id("Расскажи про Путь звезды"), "orbit")
+        self.assertIsNone(projects.project_id("Любая строка"))
+        alias.write_text("broken")
+        self.assertIsNone(projects.project_id("Путь звезды"))
+        alias.unlink()
+        alias.symlink_to(self.note("elsewhere.json", '["Путь звезды"]'))
+        self.assertIsNone(projects.project_id("Путь звезды"))
+
     def test_bounded_read_tools(self):
         public = Knowledge(owner.index)
         args = {"query": "стенд"}

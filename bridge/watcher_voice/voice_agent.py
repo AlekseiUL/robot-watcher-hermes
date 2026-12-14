@@ -158,7 +158,7 @@ def context(request, history):
             return canonical_context(query)
 
     route, evidence, receipt = select(request, history, search, web_context, owner=True)
-    if route in ("handoff", "unconfirmed", "consult"):
+    if route in ("handoff", "unconfirmed", "consult", "clarify"):
         if not receipt:
             raise RuntimeError("missing receipt")
         return route, [], receipt

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 from warm_silero import WarmSilero, selected_voice
 import io
 import re
@@ -59,6 +60,13 @@ async def transcribe(pcm: bytes) -> str:
     if len(pcm) % 2:
         raise ValueError("Truncated PCM sample")
     import aiohttp
+
+    if "WATCHER_ASR_PID" in os.environ or "WATCHER_ASR_EXE" in os.environ:
+        from watcher_login import verify_listener
+
+        await asyncio.to_thread(
+            verify_listener, int(os.environ["WATCHER_ASR_PID"]), os.environ["WATCHER_ASR_EXE"]
+        )
 
     form = aiohttp.FormData()
     form.add_field("file", _wav(pcm), filename="speech.wav", content_type="audio/wav")

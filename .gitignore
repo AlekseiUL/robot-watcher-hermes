@@ -49,3 +49,10 @@ models/
 private/
 backups/
 secrets/
+host.json
+host.previous.json
+.profile-id
+host-env/
+*.safetensors
+*.gguf
+*.aiff

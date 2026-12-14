@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 import re
 
 from watcher_config import WORKSPACE
@@ -114,13 +115,61 @@ def _projects(owner=False):
                 yield entry, directory
 
 
+def _aliases(directory):
+    """Optional literal forms for irregular names. An alias never supplies a path."""
+    path = directory / "aliases.json"
+    try:
+        if not _approved(path) or not path.is_file() or path.stat().st_size > 4096:
+            return ()
+        with path.open("rb") as stream:
+            data = stream.read(4097)
+        values = json.loads(data) if len(data) <= 4096 else None
+        if isinstance(values, list) and len(values) <= 16:
+            return tuple(
+                _norm(v)
+                for v in values
+                if isinstance(v, str)
+                and re.fullmatch(r"[\w][\w -]{2,95}", v)
+                and not _SECRET.search(v)
+            )
+    except (OSError, UnicodeError, ValueError, RecursionError):
+        pass
+    return ()
+
+
+def _forms(title):
+    """Common singular cases of one Russian noun. No prefix or fuzzy matching."""
+    name = _norm(title)
+    if not re.fullmatch(r"[а-я]{5,48}", name):
+        return ()
+    if name.endswith("ия"):
+        return tuple(name[:-1] + suffix for suffix in ("и", "ю", "ей", "ею"))
+    if name.endswith("а"):
+        suffixes = ("е", "у", "ой", "ою", "и" if name[-2] in "гкхжчшщ" else "ы")
+    elif name.endswith("я"):
+        suffixes = ("е", "ю", "ей", "ею", "и")
+    elif name[-1] in "бвгджзклмнпрстфхцчшщ":
+        return tuple(name + suffix for suffix in ("а", "у", "е", "ом"))
+    else:
+        return ()
+    return tuple(name[:-1] + suffix for suffix in suffixes)
+
+
 def _matches(q, *, owner=False):
     q = _norm(q)
     for entry, directory in _projects(owner):
-        for phrase in (entry["id"], entry["title"]):
+        phrases = [entry["id"], entry["title"], *_aliases(directory)]
+        # Inflection is for direct project/topic questions, never a general stem search.
+        if re.search(r"\b(?:проект[а-я]*|об|о|по|про|для|из|у|в|с|к|насчет)\b", q):
+            phrases.extend(_forms(entry["title"]))
+        for phrase in phrases:
             if re.search(r"(?<![\w-])" + re.escape(_norm(phrase)) + r"(?![\w-])", q):
                 yield entry, directory
                 break
+
+
+def project_ids(q):
+    return [entry["id"] for entry, _ in _matches(q)]
 
 
 def project_id(q):

@@ -7,6 +7,7 @@ work=$(cd "$work" && pwd -P)
 cd "$work/xiaozhi"
 python3 "$root/verify.py" --sources
 python3 -B "$root/test_backup.py"
+python3 -B "$root/test_inspect_backup.py"
 t=tools/hermes/touch_test
 flags=(-std=c++17 -I"$t" -Imain/boards/sensecap-watcher)
 if [[ ${SANITIZE:-0} == 1 ]]; then

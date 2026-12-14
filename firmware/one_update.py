@@ -82,7 +82,7 @@ async def serve():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backup", required=True, type=Path)
     args = parser.parse_args()
-    backup = args.backup.resolve()
+    backup = args.backup.absolute()
     verify.check(sys.stdin.isatty() and sys.stdout.isatty(), "use a private terminal")
     os.chdir(Path(os.environ.get("WATCHER_BUILD_DIR", verify.ROOT / ".build")) / "xiaozhi")
     verify.sources()
