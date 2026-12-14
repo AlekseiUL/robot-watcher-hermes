@@ -1,5 +1,7 @@
 # Security and privacy
 
+**English** · [Русский](SECURITY.ru.md)
+
 Use a trusted private LAN and a dedicated, least-privileged Hermes profile first. Keep the bridge, state and model environments under your control.
 
 - **Anyone who can speak to the Watcher can use the configured permissions.** Pairing checks a device and session. It cannot identify a human speaker. A nearby person can hear replies and read captions.

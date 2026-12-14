@@ -1,5 +1,7 @@
 # SenseCAP Watcher firmware 1.8.6
 
+**English** · [Русский](README.ru.md)
+
 This is the device half of [Robot Watcher + Hermes](../README.md). It runs the display, touch controller, wheel, camera and audio transport on the Watcher. The [voice bridge](../bridge/) runs on your computer.
 
 The original 1.8.6 build was tested on a Watcher, including speech, captions, touch, wheel, camera and reboot. The public Hermes-branded build has been compiled and tested on a host. It has **not** been installed on the reference device.

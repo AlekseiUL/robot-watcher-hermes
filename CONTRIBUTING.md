@@ -1,5 +1,7 @@
 # Contributing
 
+**English** · [Русский](CONTRIBUTING.ru.md)
+
 Please isolate firmware changes from bridge changes where practical. Describe the user-visible behavior and include a synthetic regression test.
 
 - Follow the [quick start](README.md#quick-start) and run `./scripts/test.sh`. For native Kanban schema coverage install `bridge/requirements-test.txt` and set `WATCHER_RUNTIME` to the [compatible source](docs/setup.md). Tests use temporary homes.

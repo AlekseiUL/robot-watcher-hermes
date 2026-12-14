@@ -1,5 +1,7 @@
 # From a question to a spoken reply
 
+**English** · [Русский](architecture.ru.md)
+
 ## One connection
 
 1. The Watcher asks its paired LAN endpoint for time and WebSocket settings. The [service](../bridge/watcher_voice/direct_voice.py) checks the device fingerprint and subnet, then requires a bearer value for the socket. It allows one active voice connection.

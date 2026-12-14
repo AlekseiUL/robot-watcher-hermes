@@ -1,5 +1,7 @@
 # Release history
 
+**English** · [Русский](CHANGELOG.ru.md)
+
 ## 1.8.6
 
 First source distribution of Robot (Watcher) + Hermes. The version follows the Watcher application.

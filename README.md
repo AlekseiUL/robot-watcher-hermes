@@ -1,6 +1,6 @@
 # Robot (Watcher) + Hermes
 
-**English** · [Русский](README.ru.md) · [Quick start](#quick-start) · [Hardware](firmware/README.md) · [Voice setup](docs/setup.md) · [Privacy](SECURITY.md)
+**English** · [Русский](README.ru.md) · [Quick start](#quick-start) · [Hardware](firmware/README.md) · [Voice setup](docs/setup.md) · [Privacy](SECURITY.md) · [Useful links](#useful-links)
 
 ![Robot (Watcher) + Hermes](docs/assets/hero.svg)
 
@@ -31,11 +31,11 @@
 | «Спроси у исследователя, какие есть источники» | With [team dispatch](docs/memory-team.md) enabled, Hermes can ask a specialist and check for a reply. |
 | «Подмигни» | The face responds on the device. |
 
-A short tap or wheel click starts a conversation, interrupts a spoken reply or closes listening, depending on the current state. Turn the wheel for volume. Wait for **Слушаю** before speaking after an interruption. Hands-free interruption during playback is unavailable.
+A short tap or wheel click starts a conversation, interrupts a spoken reply or closes listening, depending on the current state. Turn the wheel for volume. Wait for **Слушаю** before speaking after an interruption. Hands-free interruption during playback is unavailable. A long press on the wheel can reset device settings.
 
 ## Quick start
 
-Start with an offline check on a Mac with Python 3.12 or 3.13. Run these commands from the repository root. On Ubuntu, install `libopus0` and `ffmpeg` instead of the Homebrew packages.
+Start with an offline check on a Mac with Python 3.12 or 3.13. Run these commands from the repository root. For Python 3.12, use `python3.12` when creating the environment. On Ubuntu, install `libopus0` and `ffmpeg` with your package manager and skip the Homebrew command.
 
 ```bash
 brew install opus ffmpeg
@@ -67,6 +67,13 @@ The ESP32-S3 handles touch, audio, camera and the LVGL screen. The computer runs
 ## Scope and verification
 
 The reference build ran on hardware. This distribution replaces account-specific integrations with configurable paths and a fictional workspace. Its Hermes-branded 1.8.6 application was built with ESP-IDF and tested with the host display and touch harnesses. It has not been flashed to the reference board. See the [release notes](CHANGELOG.md) for the validation boundaries.
+
+## Useful links
+
+- [YouTube](https://youtube.com/@alekseiulianov) · Video walkthroughs of AI projects and tools.
+- [Sprut AI on Telegram](https://t.me/Sprut_AI) · Experiments, news and project updates.
+- [Community chat](https://t.me/+eH-qNIDmud8zNDZi) · Ask questions and compare setups.
+- [AI Операционка](https://t.me/tribute/app?startapp=sJyg) · Practical guides, project breakdowns and working files.
 
 [Contributing](CONTRIBUTING.md) · [MIT license for original work](LICENSE) · [Third-party firmware materials](firmware/THIRD_PARTY.md)
 

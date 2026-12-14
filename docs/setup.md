@@ -1,5 +1,7 @@
 # Set up the voice bridge
 
+**English** · [Русский](setup.ru.md)
+
 Use an always-on host on the same trusted private IPv4 /24 as the Watcher. The reference host runs macOS. The Python bridge uses POSIX process groups and file permissions. Use Python 3.12 or 3.13 for the bridge and a separate environment for the speech model. The firmware build needs [its own ESP-IDF environment](../firmware/README.md).
 
 ## 1. Check the bridge without a device

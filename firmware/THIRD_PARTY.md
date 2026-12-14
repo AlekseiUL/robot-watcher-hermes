@@ -1,5 +1,7 @@
 # Firmware sources and third-party assets
 
+**English** · [Русский](THIRD_PARTY.ru.md)
+
 ## Included here
 
 - [Xiaozhi ESP32](https://github.com/78/xiaozhi-esp32/tree/d58d55cfe7821e61f3769c1e0eb24e7d2f56867c) supplies the base for [watcher.patch](watcher.patch). The patch changes the Watcher display, controls, provisioning, OTA confirmation and component selection. See the original [MIT license](LICENSE).

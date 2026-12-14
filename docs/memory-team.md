@@ -1,5 +1,7 @@
 # Memory and team requests
 
+**English** · [Русский](memory-team.ru.md)
+
 The bridge reads a small local workspace on each relevant turn. It also supports a Hermes Kanban board for questions, assignments and verified replies. You can use the notes without a board or Telegram. The sample entries are fictional and all workers start with dispatch disabled.
 
 ## Try the sample

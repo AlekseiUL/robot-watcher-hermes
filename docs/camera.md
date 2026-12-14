@@ -1,5 +1,7 @@
 # Watcher camera and photo album
 
+**English** · [Русский](camera.ru.md)
+
 A capture takes one JPEG. In the normal Hermes profile session, the bridge saves it on the host before answering. You can then ask several questions about the same picture, return to it by date, or request delivery to a verified private chat.
 
 ## Try a conversation
