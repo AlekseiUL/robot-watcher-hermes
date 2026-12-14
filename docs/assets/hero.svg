@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="452" viewBox="0 0 1280 452" role="img" aria-labelledby="title desc">
+  <title id="title">Robot (Watcher) + Hermes</title>
+  <desc id="desc">A round Watcher with a pair of mint eyes. A waveform connects it to the Hermes voice bridge.</desc>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="0.3">
+      <stop stop-color="#081627"/><stop offset="1" stop-color="#0a2937"/>
+    </linearGradient>
+    <linearGradient id="shell" x1=".1" y1="0" x2=".8" y2="1">
+      <stop stop-color="#fffef6"/><stop offset=".58" stop-color="#d5e2df"/><stop offset="1" stop-color="#79a1ad"/>
+    </linearGradient>
+    <linearGradient id="eye" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#cbfff4"/><stop offset="1" stop-color="#4bdac0"/>
+    </linearGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="4" cy="4" r="1.1" fill="#83c4d8" opacity=".18"/>
+    </pattern>
+  </defs>
+  <rect width="1280" height="452" fill="url(#sky)"/>
+  <rect x="648" width="632" height="452" fill="url(#dots)"/>
+  <g stroke="#68cabc" opacity=".21" fill="none">
+    <circle cx="1000" cy="219" r="210"/><circle cx="1000" cy="219" r="254"/>
+    <circle cx="1000" cy="219" r="296"/>
+  </g>
+  <g font-family="Arial, Helvetica, sans-serif">
+    <circle cx="86" cy="82" r="6" fill="#77ecd3"/>
+    <text x="108" y="89" font-size="20" letter-spacing="3.5" font-weight="bold" fill="#b2d1de">SENSECAP WATCHER  /  ESP32-S3</text>
+    <text x="74" y="200" fill="#f3f8f4" font-weight="bold" font-size="81" letter-spacing="-3">Robot (Watcher)</text>
+    <text x="74" y="295" fill="#71ecd4" font-weight="bold" font-size="92" letter-spacing="-3">+ Hermes</text>
+    <text x="81" y="375" fill="#c0d8e2" font-size="28">Voice, camera and live captions</text>
+  </g>
+  <g stroke="#64e1cf" stroke-linecap="round" stroke-width="6">
+    <path d="M534 265h95m17 -7v14m15 -23v32m15 -56v80m15 -54v28m15 -63v98m15 -86v74m15 -52v30m15 -23v16m16 -8h92"/>
+  </g>
+  <g transform="translate(1000 219)">
+    <ellipse cx="8" cy="187" rx="111" ry="12" fill="#02111b" opacity=".65"/>
+    <path d="M-56 121h112l34 61q-90 19-180 0z" fill="url(#shell)"/>
+    <rect x="141" y="-62" width="37" height="82" rx="14" fill="url(#shell)" stroke="#6d98a0" stroke-width="3"/>
+    <path d="M161 -49h13m-13 8h13m-13 8h13m-13 8h13m-13 8h13m-13 8h13m-13 8h13m-13 8h13" stroke="#65818b" stroke-width="3"/>
+    <circle r="170" fill="url(#shell)"/>
+    <circle cy="-146" r="14" fill="#23414f"/>
+    <circle cy="-146" r="9" fill="#06151b"/>
+    <circle cx="-3" cy="-150" r="3" fill="#95c8ee"/>
+    <circle cx="-35" cy="-144" r="3" fill="#436471"/>
+    <circle cx="35" cy="-144" r="3" fill="#436471"/>
+    <circle cy="10" r="135" fill="#03151f" stroke="#81a6af" stroke-width="4"/>
+    <circle cy="10" r="124" fill="none" stroke="#174650" stroke-width="2"/>
+    <rect x="-69" y="-42" width="38" height="60" rx="19" fill="url(#eye)"/>
+    <rect x="31" y="-42" width="38" height="60" rx="19" fill="url(#eye)"/>
+    <circle cx="-56" cy="-29" r="5" fill="white"/><circle cx="44" cy="-29" r="5" fill="white"/>
+    <path d="M-33 58v1m11 -7v13m11 -22v30M0 38v40m11 -29v19m11 -14v9m11 -5v1" stroke="#76e8cf" stroke-width="6" stroke-linecap="round"/>
+    <path d="M-72 111q72 45 144 0" stroke="#63d7c3" stroke-width="3" fill="none"/>
+  </g>
+</svg>

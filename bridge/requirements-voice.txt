@@ -1,0 +1,4 @@
+numpy>=1.26,<3
+omegaconf>=2.3,<3
+soundfile>=0.13,<1
+torch>=2.6,<3

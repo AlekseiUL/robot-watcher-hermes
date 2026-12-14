@@ -1,0 +1,4 @@
+-r requirements.txt
+# Optional Hermes Kanban schema tests against the pinned source checkout.
+ruamel.yaml>=0.18,<0.20
+python-dotenv>=1,<2

@@ -1,0 +1,42 @@
+name: Repository checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bridge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install audio and bridge dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libopus0 ffmpeg
+          python -m pip install -r bridge/requirements.txt
+      - name: Exercise the bridge in a disposable home
+        run: ./scripts/test.sh
+      - name: Simulate one update without a board
+        run: python -B firmware/test_update.py
+      - name: Validate documentation and examples
+        run: python scripts/check_docs.py
+  firmware:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the source overlay, backup checks and touch controls
+        env:
+          SANITIZE: '1'
+        run: ./firmware/test.sh

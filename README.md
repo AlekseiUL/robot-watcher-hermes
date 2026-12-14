@@ -1,0 +1,73 @@
+# Robot (Watcher) + Hermes
+
+**English** · [Русский](README.ru.md) · [Quick start](#quick-start) · [Hardware](firmware/README.md) · [Voice setup](docs/setup.md) · [Privacy](SECURITY.md)
+
+![Robot (Watcher) + Hermes](docs/assets/hero.svg)
+
+**Talk to your [Hermes Agent](https://github.com/NousResearch/hermes-agent) through a SenseCAP Watcher.** Press the wheel, ask a question and see both sides of the conversation on the round screen. Ask for a photo, then ask a second question about the same image.
+
+[![Firmware 1.8.6](https://img.shields.io/badge/firmware-1.8.6-097f77)](firmware/README.md)
+[![ESP-IDF 5.4.1](https://img.shields.io/badge/ESP--IDF-5.4.1-234867)](firmware/build.sh)
+[![Bridge checks](https://img.shields.io/badge/bridge-offline%20tests-31639a)](.github/workflows/ci.yml)
+[![MIT](https://img.shields.io/badge/license-MIT-35715e)](LICENSE)
+
+<p align="center">
+  <img src="docs/assets/listen.png" width="23%" alt="Listening">
+  <img src="docs/assets/question.png" width="23%" alt="Recognized question">
+  <img src="docs/assets/answer.png" width="23%" alt="Paged spoken reply">
+  <img src="docs/assets/photo.png" width="23%" alt="Photo state">
+</p>
+
+*LVGL renders from the firmware with fictional dialogue. The voice interface and captions are in Russian.*
+
+## What you can do
+
+| Say this to the Watcher | What happens |
+| --- | --- |
+| «Что готово по проекту Орбита?» | Hermes reads the current project note. The [example workspace](examples/workspace/) contains a small exhibition project. |
+| «Сделай фотку» → «Прочитай текст» → «Переведи на английский» | The [camera and album](docs/camera.md) keep track of the selected frame across turns. |
+| «Сколько фотографий было вчера?» | The bridge counts local photos using the configured time zone. |
+| «Отправь последнюю фотографию мне в Телеграм» | Optional private delivery uses a verified recipient and checks the Telegram receipt. |
+| «Спроси у исследователя, какие есть источники» | With [team dispatch](docs/memory-team.md) enabled, Hermes can ask a specialist and check for a reply. |
+| «Подмигни» | The face responds on the device. |
+
+A short tap or wheel click starts a conversation, interrupts a spoken reply or closes listening, depending on the current state. Turn the wheel for volume. Wait for **Слушаю** before speaking after an interruption. Hands-free interruption during playback is unavailable.
+
+## Quick start
+
+Start with an offline check on a Mac with Python 3.12 or 3.13. Run these commands from the repository root. On Ubuntu, install `libopus0` and `ffmpeg` instead of the Homebrew packages.
+
+```bash
+brew install opus ffmpeg
+python3.13 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r bridge/requirements.txt
+./scripts/test.sh
+```
+
+The tests include a loopback Watcher, real Opus packets, simulated speech and model replies, synthetic photos and temporary storage. No board, account, model download or API key is required. Native Kanban schema tests need the compatible Hermes checkout. The macOS speech fallback check requires the local Milena voice.
+
+1. [Set up the bridge](docs/setup.md) on an always-on computer. Connect an existing Hermes profile, Whisper and Silero. Pair one Watcher on a trusted LAN.
+2. [Build the firmware and check the original installation](firmware/README.md). The documented upgrade starts from Xiaozhi 1.8.5 with a verified 32 MiB layout and a free second slot. Make two private flash backups before installing anything.
+3. [Try the sample project](docs/memory-team.md). Enable profile tools, team handoffs and Telegram delivery individually when appropriate.
+
+## How it fits together
+
+```text
+Watcher  ⇄  LAN bridge  →  local Whisper  →  selected Hermes profile
+   ↑             │                                  │
+   └── captions and Opus audio ← local Silero ←─────┘
+                 └── photo album · vision · workspace · optional team
+```
+
+The ESP32-S3 handles touch, audio, camera and the LVGL screen. The computer runs speech recognition, the agent and speech synthesis. The bridge calls the Hermes profile directly. Telegram is optional for conversation. [Follow a turn through the system](docs/architecture.md).
+
+**Use a trusted network.** The bridge uses HTTP and WebSocket on a private IPv4 /24. Anyone near the device can speak to it. Local speech processing still allows Hermes to send text and images to its configured providers. Review [data flows and permissions](SECURITY.md) first.
+
+## Scope and verification
+
+The reference build ran on hardware. This distribution replaces account-specific integrations with configurable paths and a fictional workspace. Its Hermes-branded 1.8.6 application was built with ESP-IDF and tested with the host display and touch harnesses. It has not been flashed to the reference board. See the [release notes](CHANGELOG.md) for the validation boundaries.
+
+[Contributing](CONTRIBUTING.md) · [MIT license for original work](LICENSE) · [Third-party firmware materials](firmware/THIRD_PARTY.md)
+
+Independent community project. Hardware, Hermes, Xiaozhi, Whisper and Silero belong to their respective maintainers.

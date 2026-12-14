@@ -1,0 +1,3 @@
+watcher.patch -whitespace
+overlay/tools/hermes/font/OFL.txt -whitespace
+overlay/main/boards/sensecap-watcher/hermes_caption_24.c whitespace=-blank-at-eof
