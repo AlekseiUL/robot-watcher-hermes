@@ -113,7 +113,12 @@ def settings(config):
     )
 
 
+def long_voice(request):
+    return request.get("long_voice") is True and "watcher_photo" not in request
+
+
 def access(request):
+    from voice_long import MAX_TEXT
     from voice_owner import trusted
 
     if (
@@ -122,13 +127,15 @@ def access(request):
         or not re.fullmatch("watcher-agent-[0-9a-f]{32}", request.get("root_session_id", ""))
         or not re.fullmatch("[0-9a-f]{32}", request.get("profile_turn", ""))
         or not isinstance(request.get("text"), str)
-        or not 0 < len(request["text"]) <= 1800
+        or not 0 < len(request["text"]) <= (MAX_TEXT if long_voice(request) else 1800)
         or not trusted(request)
     ):
         raise RuntimeError("untrusted voice session")
 
 
 def fast(request):
+    if long_voice(request):
+        return False
     from hermes_adapter import voice_options
 
     return "watcher_photo" in request or voice_options(request["text"])[0]
@@ -145,6 +152,10 @@ def context(request, history):
     q = " ".join(request["text"].lower().replace("ё", "е").split())
     if _PRIVATE_REQUEST.search(q):
         return "private", [], "Не буду зачитывать пароли, ключи или коды через динамик."
+    if long_voice(request):
+        # The profile must see the full turn, including later corrections,
+        # before an action can be taken.
+        return "native", [], None
     clarification = clarify_check(q, history, request.get("previous_verified"))
     if clarification:
         return "clarify", [], clarification
@@ -250,6 +261,11 @@ def native(request):
         ):
             effort = {"enabled": True, "effort": "low"}
         rules = RULES + "\n" + device_rules(request.get("watcher_firmware"))
+        if long_voice(request):
+            rules += (
+                "\nСначала учти всю длинную реплику, включая последние поправки и отмены. "
+                "Если указания противоречат друг другу, уточни, что делать."
+            )
         previous = request.get("previous_verified")
         if isinstance(previous, str) and previous:
             rules += "\nПредыдущий проверенный ответ только для понимания уточнения. " + json.dumps(
@@ -305,15 +321,26 @@ def native(request):
             if (
                 not isinstance(answer, str)
                 or not answer.strip()
+                or result.get("completed") is False
+                or result.get("user_intervened")
                 or any(result.get(k) for k in ("error", "failed", "interrupted", "partial"))
             ):
                 raise RuntimeError("no verified response")
             sid = agent.session_id
             check_session(db, sid, root)
-            if not db.get_session(sid) or len(db.get_messages_as_conversation(sid)) < 2:
+            from voice_delivery import publish, stored_pair
+
+            early = stored_pair(db, request, sid, answer, result)
+            if not db.get_session(sid) or (
+                not early and len(db.get_messages_as_conversation(sid)) < 2
+            ):
                 raise RuntimeError("session not recorded")
             db.set_session_title(sid, "SenseCAP Watcher - голосовой Гермес [" + sid[-8:] + "]")
-            return reply(request, sid, answer.strip())
+            receipt = reply(request, sid, answer.strip())
+            if early:
+                publish(request, receipt, sys.__stdout__)
+                return None
+            return receipt
         finally:
             agent.close()
     finally:
@@ -344,7 +371,9 @@ def main():
     # Load modules during speech, but do not open the session, initialize the
     # client, run a tool or read a question until the parent admits the turn.
     with contextlib.suppress(ImportError):
-        import agent.agent_init, agent.chat_completion_helpers, agent.conversation_loop  # noqa: F401 - preload before reading the turn
+        import agent.agent_init  # noqa: F401
+        import agent.chat_completion_helpers  # noqa: F401
+        import agent.conversation_loop  # noqa: F401
         import agent.codex_runtime  # noqa: F401 - preload before reading the turn
         from openai import OpenAI  # noqa: F401 - preload before reading the turn
     request = json.loads(sys.stdin.readline())
@@ -384,7 +413,8 @@ if __name__ == "__main__":
     try:
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             output = main()
-        print(json.dumps(output, ensure_ascii=False), flush=True)
+        if output is not None:
+            print(json.dumps(output, ensure_ascii=False), flush=True)
     except Exception as exc:
         import traceback
 

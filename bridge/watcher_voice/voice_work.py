@@ -122,6 +122,10 @@ def select(request, history, canonical, web, *, skip=False, owner=False):
     q = " ".join(request["text"].casefold().replace("ё", "е").split())
     if _PRIVATE_REQUEST.search(q):
         return "private", [], _RESTRICT
+    if request.get("long_voice") is True:
+        # Restricted profiles may still look up context, but a multi-part
+        # dictation must not be parsed as an immediate handoff or web query.
+        return "memory", canonical(request["text"]), None
     if skip:
         return "chat", [], None
     matches = project_ids(q)

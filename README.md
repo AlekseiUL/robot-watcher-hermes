@@ -42,6 +42,8 @@ For help from an AI agent, open this repository in Codex or Hermes and ask it to
 | «Спроси у исследователя, какие есть источники» | With [team dispatch](docs/memory-team.md) enabled, Hermes can ask a specialist and check for a reply. |
 | «Подмигни» | The face responds on the device. |
 
+You can speak for **up to five minutes** in one turn, with a limit of **12,000 transcript characters**. Whisper transcribes longer questions locally in parts. Hermes receives the complete question once you finish. The bridge [allows longer pauses](docs/architecture.md#timing-and-recovery) as you speak. For photos, ask for a shot and then for delivery in separate short requests.
+
 A short tap or wheel click starts a conversation, interrupts a spoken reply or closes listening, depending on the current state. Turn the wheel for volume. Wait for **Слушаю** before speaking after an interruption. Hands-free interruption during playback is unavailable. A long press on the wheel can reset device settings.
 
 ## Manual setup and developer tests
