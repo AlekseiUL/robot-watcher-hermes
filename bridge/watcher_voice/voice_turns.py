@@ -3,6 +3,8 @@
 import re
 import json
 
+from voice_long import MAX_TEXT
+
 # The existing EnergyVad emits a candidate after 650 ms of quiet.
 CANDIDATE = 0.65
 NORMAL = 1.20
@@ -62,12 +64,30 @@ def wait_seconds(text, settings=(NORMAL, OPEN)):
     return settings[0]
 
 
-def clarification(text, extended, previous, limit=False):
-    if limit or len(text) > 1800:
+def turn_pause(text, settings, long_voice, *, seconds=0):
+    pause = wait_seconds(text, settings)
+    if not long_voice:
+        return pause
+    minimum = 3.5 if pause > settings[0] else 2.5
+    return max(pause, minimum + (0.5 if seconds >= 30 else 0))
+
+
+def clarification(text, extended, previous, limit=False, *, long_voice=False):
+    if limit:
+        return "Достигнут предел в пять минут. Поручение не выполнял. Раздели его на части, пожалуйста."
+    if len(text) > (MAX_TEXT if long_voice else 1800):
         return "Не уловил фразу целиком. Скажи покороче, пожалуйста."
     words = normalized(text)
     if re.search(r"\b(?:нет (?:не надо|отмени|стоп)|передумал не надо|все отменяю)\Z", words):
         return "Понял, эту просьбу не выполняю."
+    if long_voice:
+        tail = re.sub(r"(?: (?:пожалуйста|гермес|спасибо))+$", "", words)
+        if _STOP.search(tail) or re.search(
+            r"\b(?:ничего не (?:отправляй|делай|выполняй)|отмени (?:все|поручение|просьбу|запрос)|"
+            r"забудь (?:эту просьбу|это поручение)|не выполняй(?: это)?)\Z",
+            tail,
+        ):
+            return "Понял, эту просьбу не выполняю."
     if extended:
         if _STOP.search(words) or re.search(r"\bнет (?:не надо|отмени|стоп)\b", words):
             return "Понял, эту просьбу не выполняю."

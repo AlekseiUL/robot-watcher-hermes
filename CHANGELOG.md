@@ -6,6 +6,10 @@
 
 These changes run on the host. Watcher firmware stays at 1.8.6.
 
+- If the answer arrives while you are still speaking, the bridge skips the pending progress announcement.
+- The bridge can load Hermes modules for the next question during playback. A tool-free reply can play before the worker exits once the question and final answer match the saved session.
+- In automatic mode on Watcher 1.8.6, a wake word detected during playback no longer cuts off a reply. A tap or wheel click still stops it. The bridge adjusts audio timing after a stall.
+- [Longer questions](docs/architecture.md#timing-and-recovery) now allow up to five minutes and 12,000 transcript characters, up from 45 seconds and 1,800 characters. Local Whisper transcribes in parts. The bridge waits longer during pauses and rejects incomplete or oversized requests.
 - The bridge [checks worker readiness](docs/architecture.md#timing-and-recovery) separately from waiting for a reply. An acknowledged request can now finish after the old 11-second cutoff.
 - Ask in Russian for [one photo, a timed shot or a description](docs/camera.md). Follow-up questions can use the same saved image. The local classifier cannot authorize sharing a picture.
 - New online installations include the camera model. For an existing wizard installation, update the source, run `./setup.sh --camera-intent` and restart the bridge. See [first run](docs/first-run.md) for offline installation.

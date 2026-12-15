@@ -20,9 +20,20 @@ import uuid
 from aiohttp import web, WSMsgType
 from voice_audio import Decoder, EnergyVad, encode_frames, OpusStream
 from voice_stream import Segments, exchange, spoken
-from voice_turns import CANDIDATE, PREROLL, OpenDraft, wait_seconds, clarification, pause_settings
+from voice_long import LongSpeech, MAX_SECONDS, RATE, START as LONG_START, subtitle
+from voice_turns import (
+    BYTES_PER_MS,
+    CANDIDATE,
+    PREROLL,
+    OpenDraft,
+    wait_seconds,
+    clarification,
+    pause_settings,
+    turn_pause,
+)
 from voice_sight import RecentFrame, prepare
 from voice_stop import end_conversation
+from voice_delivery import ImportSlot
 from collections import deque
 from voice_camera import CameraServer
 from voice_display import Screen, expression, intent as display_intent
@@ -30,17 +41,25 @@ from voice_knowledge import SOURCES, PRIVATE
 from voice_speech import synthesize, transcribe, speaker_chunk
 from warm_silero import WarmSilero, selected_voice, _PRESETS
 
-ROOT = Path(__file__).resolve().parent
 from watcher_config import STATE, WORKSPACE
 
+ROOT = Path(__file__).resolve().parent
+
 LOG = logging.getLogger("watcher.direct")
-MAX_SPEECH = 32000 * 45
+MAX_SPEECH = MAX_SECONDS * RATE
 OPEN_GRACE = 0.85
 NO_ACTION_LIMIT = 11.0  # Startup without a verified worker.
 READY_REPLY_LIMIT = 30.0  # Total from the request until the first answer or tool.
 WAIT_HINT = 6.0
 FOLLOW_LIMIT = 3
 FOLLOW_TTL = 90
+FRAME_SECONDS = 0.060
+SEND_AHEAD = 2 * FRAME_SECONDS
+DRAIN_MARGIN = 0.21
+
+
+class RenderFailure(Exception):
+    """A local synthesis failure never authorizes retrying the agent's work."""
 
 
 def save_private(path, data):
@@ -86,7 +105,8 @@ class ProfileAgent:
                     for k, v in os.environ.items()
                     if not k.startswith("HERMES_")
                     and k not in ("PYTHONPATH", "PYTHONHOME", "WATCHER_VIEW_KEY")
-                } | ({"WATCHER_VIEW_KEY": view_key.hex()} if view_key else {}),
+                }
+                | ({"WATCHER_VIEW_KEY": view_key.hex()} if view_key else {}),
             )
         )
         try:
@@ -97,6 +117,9 @@ class ProfileAgent:
             if proc is None:
                 with contextlib.suppress(OSError):
                     proc = await launch
+            cleanup = getattr(proc, "voice_cleanup", None)
+            if cleanup is not None:
+                await asyncio.gather(cleanup, return_exceptions=True)
             if proc is not None and proc.returncode is None:
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(proc.pid, signal.SIGTERM)
@@ -108,7 +131,16 @@ class ProfileAgent:
                     await proc.wait()
 
     async def ask(
-        self, question, proc=None, *, emit=None, photo=None, phase=None, firmware=None, preview=None
+        self,
+        question,
+        proc=None,
+        *,
+        emit=None,
+        photo=None,
+        phase=None,
+        firmware=None,
+        preview=None,
+        long_voice=False,
     ):
         if proc is None:
             async with self.preload() as fresh:
@@ -120,6 +152,7 @@ class ProfileAgent:
                     phase=phase,
                     firmware=firmware,
                     preview=preview,
+                    long_voice=long_voice,
                 )
         async with self.lock:
             file = self.state / "dialog.json"
@@ -132,6 +165,8 @@ class ProfileAgent:
             payload = dict(data, kind="direct_voice", text=question, voice_live=self.state == STATE)
             if self.state == STATE:
                 payload["profile_turn"] = secrets.token_hex(16)
+                if long_voice and photo is None:
+                    payload["long_voice"] = True
                 if firmware:
                     payload["watcher_firmware"] = firmware
             limit = 80 if photo or self.state != STATE else 1830
@@ -180,7 +215,10 @@ class ProfileAgent:
             ):
                 checked = result.get("profile_turn") == payload["profile_turn"]
             if (
-                proc.returncode
+                (
+                    proc.returncode
+                    and not isinstance(getattr(proc, "voice_cleanup", None), asyncio.Task)
+                )
                 or not checked
                 or result.get("root_session_id") != data["root_session_id"]
                 or not result.get("answer")
@@ -294,12 +332,18 @@ class Conversation:
         self.follow_task = None
         self.follow_vad = EnergyVad()
         self.follow_pcm = bytearray()
+        self.progressive = None
+        self.follow_asr = None
+        self.follow_touched = 0.0
+        self.follow_overflow = False
         self.camera_interrupted = asyncio.Event()
         self.quiet = asyncio.Event()
         self.quiet.set()
         self.ending = False
         self.progress_listen = False
         self.mode = "auto"
+        self.interrupted_at = None
+        self.sent_frames = 0
         self.listening = self.speaking = False
         self.decoder = Decoder()
         self.camera = None
@@ -313,13 +357,31 @@ class Conversation:
         self.recent = RecentFrame(album)
         self.speaker = None
         self.warming = None
+        self.imports = ImportSlot()
         self.incoming = None
         self.poll_task = None
         self.next_poll = 0
         self.touched = time.monotonic()
         self.reset()
 
+    async def _caption(self, text):
+        if (
+            self.screen.firmware == "1.8.6"
+            and self.listening
+            and not self.speaking
+            and not self.ending
+            and not self.ws.closed
+        ):
+            await self.send("stt", text=text.rstrip(" .?!,…") + "…")
+
+    def _stop_blocks(self):
+        if self.progressive:
+            self.progressive.close()
+            self.progressive = None
+
     def reset(self):
+        self._stop_blocks()
+        self.over_limit = False
         self._invalidate()
         self.vad = EnergyVad()
         self.pcm = bytearray()
@@ -362,27 +424,63 @@ class Conversation:
                     status,
                 )
 
+    async def _explicit_end(self, pcm, blocks):
+        """The socket reader must remain available for abort and disconnect."""
+        job = asyncio.current_task()
+        now = time.monotonic()
+        question, error = await blocks.finish(pcm)
+        if (
+            self.pending is job
+            and blocks is self.progressive
+            and not self.busy()
+            and not self.ending
+            and not self.ws.closed
+        ):
+            self.pending = None
+            self.submit((question, now, error), pcm=pcm)
+
     async def _candidate(self, pcm, now, quiet_ms):
         job = asyncio.current_task()
         early = self._early_asr
         question = ""
-        if early is not None:
+        blocks = self.progressive
+        if blocks:
+            question, error = await blocks.finish(pcm)
+        elif early is not None:
             question, error = await early
             if job is not self.pending:
                 return
             self._early_asr = None
         # Recheck an empty/failed early result on the full candidate, but don't
         # double a slow recognizer's timeout if the normal pause already elapsed.
-        if early is None or (not question and time.monotonic() - now < self.pauses[0] - CANDIDATE):
+        if not blocks and (
+            early is None or (not question and time.monotonic() - now < self.pauses[0] - CANDIDATE)
+        ):
             question, error = await self._recognize(pcm, quiet_ms)
         if job is not self.pending:
+            return
+        interrupted, self.interrupted_at = self.interrupted_at, None
+        # A brief echo on reopening can be transcribed as a subtitle.
+        # Never discard a continuation or an ordinary request.
+        if (
+            interrupted is not None
+            and 0 <= now - interrupted <= 1.6
+            and len(pcm) <= int(1.6 * RATE)
+            and self.mode == "auto"
+            and not self.extended
+            and not self.vad.rising
+            and re.fullmatch(r"продолжение следует(?:\.{3}|…)", question.strip(), re.I)
+        ):
+            self.pending = None
+            self.reset()
+            await self._drop_preload()
             return
         if end_conversation(question):
             self.pending = None
             await self._end_voice()
             return
         self.interim = question
-        duration = wait_seconds(question, self.pauses)
+        duration = turn_pause(question, self.pauses, blocks is not None, seconds=len(pcm) / RATE)
         LOG.info("candidate stt %.2f pause=%.2f", time.monotonic() - now, duration)
         # STT and the minimum quiet interval overlap. Silence need not produce
         # any more packets. A possible new onset gets time to cross hysteresis.
@@ -396,7 +494,7 @@ class Conversation:
         ):
             # Local subtitle only. Still listening, no agent/camera call yet.
             with contextlib.suppress(Exception):
-                await self.send("stt", text=question[:990].rstrip(" .?!,…") + "…")
+                await self._caption(subtitle(question) if blocks else question[:990])
         await asyncio.sleep(max(0, deadline - time.monotonic()))
         if self.warming:
             await asyncio.gather(asyncio.shield(self.warming[1]), return_exceptions=True)
@@ -443,7 +541,7 @@ class Conversation:
         if self.tts is synthesize and worker is None:
             worker = await stack.enter_async_context(WarmSilero("aidar"))
         proc = (
-            await stack.enter_async_context(self.agent.preload())
+            await self.imports.take(stack, self.agent)
             if isinstance(self.agent, ProfileAgent)
             else None
         )
@@ -483,7 +581,13 @@ class Conversation:
         self._prime_next()
         try:
             async with stack:
-                await self._reply(pcm, now, task, result, extended, prior, limit)
+                try:
+                    await self._reply(pcm, now, task, result, extended, prior, limit)
+                finally:
+                    # Cancellation may arrive while the screen update is still pending.
+                    if not task.done():
+                        task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
         finally:
             self.finishing = False
 
@@ -503,10 +607,12 @@ class Conversation:
             if end_conversation(question):
                 await self._end_voice()
                 return
-            guard = clarification(question, extended, prior, limit)
+            long_voice = len(pcm) >= LONG_START
+            guard = clarification(question, extended, prior, limit, long_voice=long_voice)
+            caption = subtitle(question) if long_voice else question[:1000]
             if guard:
                 if question:
-                    await self.send("stt", text=question[:1000])
+                    await self.send("stt", text=caption)
                 stage = "tts"
                 await self.play(guard, worker=worker, started=now, face="confused")
                 return
@@ -516,7 +622,7 @@ class Conversation:
                 await self.screen.face("happy", listen=True)
                 return
             LOG.info("stt ok %.2f", time.monotonic() - now)
-            await self.send("stt", text=question[:1000])
+            await self.send("stt", text=caption)
             display_request = display_intent(question)
             stage = "agent"
             if display_request:
@@ -524,9 +630,15 @@ class Conversation:
                 stage = "tts"
                 await self.play(receipt, worker=worker, started=now, face=face)
             elif engine is None:
-                answer = await self.agent.ask(question[:1800])
+                answer = await self.agent.ask(question)
                 stage = "tts"
                 await self.play(answer, worker=worker, started=now)
+            elif long_voice and (len(question) > 370 or len(pcm) >= 45 * RATE):
+                # Keep multi-part dictation together. The camera dispatcher
+                # must never act on an isolated phrase from the transcript.
+                await self.stream_reply(
+                    question, engine, worker, now, None, pcm=pcm, long_voice=True
+                )
             else:
                 timing = {}
                 if isinstance(self.agent, ProfileAgent) and self.agent.state == STATE:
@@ -538,7 +650,9 @@ class Conversation:
                         interrupted=self.camera_interrupted,
                         view_key=getattr(engine, "watcher_view_key", None),
                         connected=lambda: not (
-                            self.ending or self.ws.closed or self.follow_vad.rising
+                            self.ending
+                            or self.ws.closed
+                            or self.follow_vad.rising
                             or not self.quiet.is_set()
                         ),
                     )
@@ -563,6 +677,16 @@ class Conversation:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            if isinstance(exc, ExceptionGroup) and exc.subgroup(RenderFailure):
+                stage = "tts"
+                if self.speaking and not self.ws.closed:
+                    with contextlib.suppress(Exception):
+                        await self.screen.face("sad")
+                        await self.send(
+                            "tts",
+                            state="sentence_start",
+                            text="Не удалось озвучить ответ до конца.",
+                        )
             LOG.warning("turn failed stage=%s error=%s", stage, type(exc).__name__)
             if not self.ws.closed and not self.speaking:
                 msg = {
@@ -595,7 +719,9 @@ class Conversation:
                         await self.screen.face("happy", listen=True)
             self.reset()
 
-    async def stream_reply(self, question, engine, worker, now, photo, *, pcm=None):
+    async def stream_reply(
+        self, question, engine, worker, now, photo, *, pcm=None, long_voice=False
+    ):
         # Three independent stages. Bounded synthesis queue, single PCM/Opus timeline.
         words = asyncio.Queue()
         frames = asyncio.Queue(maxsize=2)
@@ -609,6 +735,7 @@ class Conversation:
             # startup, a second ready event or a slow provider cannot extend it.
             opens = bool(
                 pcm
+                and len(pcm) < LONG_START
                 and self.mode == "auto"
                 and not photo
                 and wait_seconds(question, self.pauses) > self.pauses[0]
@@ -672,6 +799,9 @@ class Conversation:
             async def notice():
                 delay, phrase = await progress_notice(started)
                 await asyncio.sleep(delay)
+                # The final reply can arrive while the microphone is still open.
+                # Its arrival cancels this timer before any notice reaches Opus.
+                await self.quiet.wait()
                 if n == 0:
                     words.put_nowait((phrase, "thinking"))
 
@@ -696,6 +826,8 @@ class Conversation:
                 extra = {}
                 if isinstance(self.agent, ProfileAgent) and self.agent.state == STATE:
                     extra = dict(phase=phase, firmware=self.screen.firmware)
+                    if long_voice:
+                        extra["long_voice"] = True
                     if photo is None:
                         # The new child cannot invoke a tool before our acknowledgement.
                         if self.tts is synthesize and worker is not None:
@@ -750,20 +882,32 @@ class Conversation:
 
         async def render():
             stream = OpusStream()
+            failure = None
             try:
                 while (piece := await words.get()) is not None:
                     text, face = piece
-                    if self.tts is synthesize:
-                        pcm = await buffer.render(text)
-                    else:
-                        pcm = await asyncio.wait_for(self.tts(text), 25)
-                    if face == "thinking" and words.qsize():
+                    try:
+                        if self.tts is synthesize:
+                            pcm = await buffer.render(text)
+                        else:
+                            pcm = await asyncio.wait_for(self.tts(text), 25)
+                        if not pcm:
+                            raise ValueError("Empty speech")
+                    except Exception as exc:
+                        # Deliver the failure in order, after the encoder tail.
+                        # Raising here would cancel the sender mid-sentence.
+                        LOG.warning("local synthesis failed error=%s", type(exc).__name__)
+                        if face == "thinking":
+                            continue
+                        failure = RenderFailure()
+                        break
+                    if face == "thinking" and (words.qsize() or not self.quiet.is_set()):
                         # Do not play a notice overtaken by the actual answer.
                         continue
                     packets = await asyncio.to_thread(stream.feed, pcm + bytes(4800))
                     await frames.put((text, packets, face))
                 await frames.put(("", stream.feed(b"", final=True), None))
-                await frames.put(None)
+                await frames.put(failure)
             finally:
                 stream.close()
 
@@ -788,36 +932,61 @@ class Conversation:
         count = 0
         speech_sent = False
         deadline = None
+        stalls = 0
         while (part := await frames.get()) is not None:
+            if isinstance(part, RenderFailure):
+                if count:
+                    await asyncio.sleep(max(0, deadline + DRAIN_MARGIN - time.monotonic()))
+                raise part
             text, packets, face = part
             if not packets:
                 continue
             if not count:
                 # The board is still sending its microphone until tts/start.
                 # Don't cut off another question or talk over a local stop.
-                try:
-                    await asyncio.wait_for(self.quiet.wait(), 12)
-                except TimeoutError:
-                    self._clear_follow_recording()
-                    LOG.warning("next speech exceeded waiting window")
+                while not self.quiet.is_set():
+                    try:
+                        await asyncio.wait_for(self.quiet.wait(), 12)
+                    except TimeoutError:
+                        if time.monotonic() - self.follow_touched < 12:
+                            continue
+                        self._clear_follow_recording()
+                        LOG.warning("next speech stalled")
                 if self.ending or self.ws.closed:
                     raise asyncio.CancelledError
             if face:
                 await self.screen.face(face)
             if not count:
+                self.sent_frames = 0
                 await self.send("tts", state="start")
                 self.speaking = True
             if text:
                 await self.send("tts", state="sentence_start", text=text)
             if not count:
                 await asyncio.sleep(0.11)
-                deadline = time.monotonic() - 0.12
-            elif time.monotonic() > deadline + 0.18:
-                deadline = time.monotonic() - 0.12
-                LOG.info("speech buffer refilled")
+                deadline = time.monotonic()
             for packet in packets:
-                await asyncio.sleep(max(0, deadline - time.monotonic()))
+                # Estimate when the last queued packet will finish. If the
+                # socket stalls, resume at real time without a catch-up burst.
+                await asyncio.sleep(max(0, deadline - SEND_AHEAD - time.monotonic()))
                 await self.ws.send_bytes(packet)
+                sent = time.monotonic()
+                if count and sent - deadline > 0.02:
+                    stalls += 1
+                deadline = max(sent, deadline) + FRAME_SECONDS
+                self.sent_frames += 1
+                if (
+                    not count
+                    and face != "thinking"
+                    and self.mode == "auto"
+                    and self.warming is None
+                    and self.tts is synthesize
+                    and isinstance(self.agent, ProfileAgent)
+                    and self.agent.state == STATE
+                    and not self.ending
+                    and not self.ws.closed
+                ):
+                    self.imports.start(self.agent)
                 if face != "thinking" and not speech_sent and started is not None:
                     LOG.info("reply packet from candidate %.3f", time.monotonic() - started)
                     speech_sent = True
@@ -826,14 +995,13 @@ class Conversation:
                         LOG.info("spoken progress %.2f", time.monotonic() - started)
                     LOG.info("first audio %.2f", time.monotonic() - started)
                 count += 1
-                deadline += 0.06
             if (
                 face == "thinking"
                 and self.mode == "auto"
                 and self.screen.firmware == "1.8.6"
                 and frames.empty()
             ):
-                await asyncio.sleep(max(0.27, deadline + 0.33 - time.monotonic()))
+                await asyncio.sleep(max(0, deadline + DRAIN_MARGIN - time.monotonic()))
                 if frames.empty() and not self.ending and not self.ws.closed:
                     # An interim voice notice is a complete audio segment. Free the
                     # board microphone while the original work continues.
@@ -844,7 +1012,10 @@ class Conversation:
                     await asyncio.sleep(0.12)
         if count == 0:
             raise ValueError("empty audio")
-        await asyncio.sleep(max(0.27, deadline + 0.33 - time.monotonic()))
+        await asyncio.sleep(max(0, deadline + DRAIN_MARGIN - time.monotonic()))
+        LOG.info(
+            "playback drained frames=%d audio=%.2f stalls=%d", count, count * FRAME_SECONDS, stalls
+        )
 
     def busy(self):
         return self.task is not None and not self.task.done()
@@ -857,6 +1028,10 @@ class Conversation:
             await asyncio.gather(asyncio.shield(task), return_exceptions=True)
 
     def _clear_follow_recording(self):
+        if self.follow_asr:
+            self.follow_asr.close()
+            self.follow_asr = None
+        self.follow_overflow = False
         task, self.follow_task = self.follow_task, None
         if task and not task.done() and task is not asyncio.current_task():
             task.cancel()
@@ -880,16 +1055,27 @@ class Conversation:
     async def _next_candidate(self, pcm, now):
         task = asyncio.current_task()
         try:
-            text = await asyncio.wait_for(self.stt(pcm), 6)
+            blocks = self.follow_asr
+            if blocks:
+                text, error = await blocks.finish(pcm)
+                if error:
+                    text = ""
+            else:
+                text = await asyncio.wait_for(self.stt(pcm), 6)
             if task is not self.follow_task or self.ending or self.ws.closed:
                 return
             if end_conversation(text):
                 await self._end_voice()
                 return
-            if not text:
+            if not text and not blocks:
                 return
-            deadline = now + wait_seconds(text, self.pauses) - CANDIDATE
+            pause = turn_pause(text, self.pauses, blocks is not None, seconds=len(pcm) / RATE)
+            deadline = now + pause - CANDIDATE
             await asyncio.sleep(max(0, deadline - time.monotonic()))
+            for _ in range(5):
+                if not self.follow_vad.rising:
+                    break
+                await asyncio.sleep(0.04)
             if task is not self.follow_task or self.ws.closed or self.ending:
                 return
             if len(self.follow) < FOLLOW_LIMIT:
@@ -907,6 +1093,7 @@ class Conversation:
                 self._clear_follow_recording()
 
     def _next_audio(self, pcm):
+        self.follow_touched = time.monotonic()
         # Do not capture the robot's own response. Each turn gets its own audio.
         self.follow_pcm.extend(pcm)
         state = self.follow_vad.feed(pcm)
@@ -918,9 +1105,25 @@ class Conversation:
                 job.cancel()
                 self.discarded.add(job)
                 job.add_done_callback(self.discarded.discard)
-        if len(self.follow_pcm) >= MAX_SPEECH:
-            self._clear_follow_recording()
-        elif state == "end":
+        if (
+            self.follow_overflow
+            or len(self.follow_pcm) - self.follow_vad.quiet_ms * BYTES_PER_MS > MAX_SPEECH + PREROLL
+        ):
+            if self.follow_asr:
+                self.follow_asr.close()
+                self.follow_asr = None
+            self.follow_overflow = True
+            self.follow_pcm.clear()
+            if state == "end":
+                if len(self.follow) < FOLLOW_LIMIT:
+                    self.follow.append((time.monotonic(), b"", None))
+                self._clear_follow_recording()
+            return
+        if len(self.follow_pcm) >= LONG_START and state != "silence":
+            if self.follow_asr is None:
+                self.follow_asr = LongSpeech(self._recognize, self.discarded)
+            self.follow_asr.feed(self.follow_pcm, self.follow_vad.quiet_ms)
+        if state == "end":
             self.follow_task = asyncio.create_task(
                 self._next_candidate(bytes(self.follow_pcm), time.monotonic())
             )
@@ -935,10 +1138,17 @@ class Conversation:
                 LOG.warning("expired separate question")
                 continue
             LOG.info("answering separate question after %.2f", age)
-            self.submit((text, time.monotonic(), None, stamp - CANDIDATE), pcm=pcm)
+            if text is None:
+                self.submit(pcm=pcm, limit=True)
+            else:
+                self.submit(
+                    (text, time.monotonic(), None if text else "Incomplete", stamp - CANDIDATE),
+                    pcm=pcm,
+                )
             break
 
     async def abort(self):
+        self._stop_blocks()
         self.progress_listen = False
         self.follow.clear()
         self._clear_follow_recording()
@@ -952,6 +1162,7 @@ class Conversation:
         if self.discarded:
             await asyncio.gather(*self.discarded, return_exceptions=True)
         await self._drop_preload()
+        await self.imports.close()
         self.reset()
         self.listening = False
 
@@ -991,10 +1202,29 @@ class Conversation:
                 LOG.info("continued before dispatch")
             self._prepare()
             self.touched = time.monotonic()
-        if len(self.pcm) >= MAX_SPEECH:
-            # Don't execute a truncated command while the speaker is continuing.
-            self.submit(limit=self.mode != "manual")
-        elif state == "end" and self.mode != "manual":
+        if (
+            self.over_limit
+            or len(self.pcm) - self.vad.quiet_ms * BYTES_PER_MS > MAX_SPEECH + PREROLL
+            or (self.mode == "manual" and len(self.pcm) > MAX_SPEECH + 5 * RATE)
+        ):
+            # Drain an overlong turn until its endpoint. Neither the prefix
+            # nor the remainder may turn into an independent command.
+            if not self.over_limit:
+                LOG.info("long speech limit reached")
+                self._invalidate()
+                self._stop_blocks()
+                self.over_limit = True
+            self.pcm.clear()
+            if state == "end" and self.mode != "manual":
+                self.submit(limit=True)
+            return
+        if len(self.pcm) >= LONG_START and state != "silence":
+            if self.progressive is None:
+                self.progressive = LongSpeech(self._recognize, self.discarded, self._caption)
+                if self._early_asr is not None:
+                    self._invalidate()
+            self.progressive.feed(self.pcm, self.vad.quiet_ms)
+        if state == "end" and self.mode != "manual":
             # Keep the speculative task owned by this conversation until it is
             # consumed, even if abort arrives before _candidate starts running.
             self.pending = asyncio.create_task(
@@ -1002,6 +1232,7 @@ class Conversation:
             )
         elif (
             state == "voice"
+            and self.progressive is None
             and self.mode == "auto"
             and self.stt is transcribe
             and self._early_asr is None
@@ -1063,8 +1294,28 @@ class Conversation:
             if old != self.camera.stage:
                 LOG.info("camera discovery %s", self.camera.stage)
         elif kind == "abort":
+            # During automatic playback the 1.8.6 wake detector can hear
+            # the loudspeaker. Wheel and touch interrupts have no reason.
+            wake = cmd.get("reason") == "wake_word_detected"
+            ignore = (
+                wake
+                and self.speaking
+                and self.mode == "auto"
+                and self.screen.firmware in (None, "1.8.6")
+            )
+            source = "wake" if wake else ("other" if "reason" in cmd else "untagged")
+            LOG.info(
+                "abort source=%s action=%s speaking=%d frames=%d",
+                source,
+                "continue" if ignore else "stop",
+                self.speaking,
+                self.sent_frames if self.speaking else 0,
+            )
+            if ignore:
+                return
+            if self.speaking:
+                self.interrupted_at = time.monotonic()
             await self.abort()
-            LOG.info("abort")
         elif kind == "listen":
             state = cmd.get("state")
             if state == "start":
@@ -1098,14 +1349,25 @@ class Conversation:
             elif state == "stop" and self.listening:
                 pending = self.pending is not None
                 self._invalidate()
-                if len(self.pcm) >= 8000 and (self.vad.active or pending or self.mode == "manual"):
-                    self.submit()
+                if self.over_limit:
+                    self.submit(limit=True)
+                elif len(self.pcm) >= 8000 and (
+                    self.vad.active or pending or self.mode == "manual"
+                ):
+                    if self.progressive:
+                        self.listening = False
+                        self.pending = asyncio.create_task(
+                            self._explicit_end(bytes(self.pcm), self.progressive)
+                        )
+                    else:
+                        self.submit()
                 else:
                     self.listening = False
                     await self._drop_preload()
                     self.reset()
             # Wake-word frames are discarded before 'start'.
         elif kind == "goodbye":
+            self._stop_blocks()
             self._invalidate()
             await self.ws.close()
 

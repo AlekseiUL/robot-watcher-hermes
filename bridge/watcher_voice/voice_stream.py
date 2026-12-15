@@ -4,6 +4,9 @@ import asyncio
 import json
 import re
 import secrets
+import logging
+
+from voice_delivery import accept, reap_committed
 
 _MARK = re.compile(r"(?m)^[ \t]*(?:[-–—•] |\d{1,2}[.)] )")
 _HIDE = re.compile(
@@ -171,9 +174,11 @@ async def exchange(proc, payload, split, *, phase=None, preview=None):
         and "profile_turn" in payload
         and "watcher_photo" not in payload
     )
+    ready = False
     prepare = bool(gated and preview)
     data = json.dumps(
-        dict(payload, stream_key=key, voice_gate=gated, voice_prepare=prepare), ensure_ascii=False
+        dict(payload, stream_key=key, voice_gate=gated, voice_prepare=prepare, voice_handoff=gated),
+        ensure_ascii=False,
     ).encode()
     proc.stdin.write(data + b"\n")
     await proc.stdin.drain()
@@ -186,6 +191,17 @@ async def exchange(proc, payload, split, *, phase=None, preview=None):
             row = json.loads(line)
             if final is not None:
                 raise RuntimeError("post-final response")
+            if "voice_final" in row:
+                if not gated or not ready or started or split.raw:
+                    raise RuntimeError("unexpected voice handoff")
+                result = accept(row, key, payload, "profile_agent")
+                phase("closed")
+                proc.stdin.close()
+                final = result
+                log = logging.getLogger("watcher.direct")
+                log.info("verified voice handoff")
+                proc.voice_cleanup = asyncio.create_task(reap_committed(proc, log))
+                return result
             if "prepare_speech" in row:
                 draft = row.get("prepare_speech")
                 if (
@@ -213,6 +229,7 @@ async def exchange(proc, payload, split, *, phase=None, preview=None):
                         phase("closed")
                     split.feed(row["speech_delta"])
                 elif gated and not started and row.get("voice_ready") is True:
+                    ready = True
                     phase("ready")
                 elif gated and not started and row.get("tool_start") is True:
                     for _ in range(5):
