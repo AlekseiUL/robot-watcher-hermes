@@ -42,3 +42,9 @@ jobs:
         env:
           SANITIZE: '1'
         run: ./firmware/test.sh
+      - name: Check the optional mobile sources and simulated Opus playback
+        env:
+          SANITIZE: '1'
+        run: |
+          ./firmware/prepare-mobile.sh
+          ./firmware/test-mobile.sh

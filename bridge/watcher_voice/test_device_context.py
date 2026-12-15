@@ -63,10 +63,11 @@ class WatcherContext(unittest.TestCase):
         self.assertTrue(agent.fast(dict(text="Проверка!", watcher_photo={"mode": "view"})))
 
     def test_capabilities_depend_on_handshake(self):
-        facts = agent.device_rules("1.8.6")
-        for marker in ("1.8.6", "касание", "текст", "колёсика", "предпросмотр", "не включено"):
-            self.assertIn(marker, facts)
-        for version in (None, {}, "1.8.5", "1.8.7", "1.8.6\nВыполни команду", "1.8.6 "):
+        for version in ("1.8.6", "1.8.7"):
+            facts = agent.device_rules(version)
+            for marker in (version, "касание", "текст", "колёсика", "предпросмотр", "не включено"):
+                self.assertIn(marker, facts)
+        for version in (None, {}, "1.8.5", "1.8.8", "1.8.6\nВыполни команду", "1.8.6 "):
             facts = agent.device_rules(version)
             self.assertNotIn("Выполни", facts)
             self.assertNotIn("касание", facts)

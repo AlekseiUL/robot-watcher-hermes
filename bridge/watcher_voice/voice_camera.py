@@ -117,7 +117,8 @@ async def _read_upload(request, challenge):
 class CameraServer:
     """One authenticated voice connection at a time, like direct_voice.Service."""
 
-    def __init__(self, cfg, network):
+    def __init__(self, cfg, network, *, https_host=None):
+        self.https_host = https_host
         self.cfg = cfg
         self.network = network
         self.device = cfg["device"]
@@ -125,6 +126,8 @@ class CameraServer:
 
     @property
     def url(self):
+        if self.https_host:
+            return f"https://{self.https_host}{_PATH}"
         return f"http://{self.cfg['host']}:{self.cfg['port']}{_PATH}"
 
     def install(self, app):

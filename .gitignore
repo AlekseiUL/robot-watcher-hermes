@@ -41,6 +41,8 @@ dist/
 *.plist
 config.yaml
 pairing.json
+mobile.json
+voice-update.json
 dialog.json
 dialog-timing.json
 silero-voice

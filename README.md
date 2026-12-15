@@ -66,6 +66,8 @@ The tests include a loopback Watcher, real Opus packets, simulated speech and mo
 2. [Build the firmware and check the original installation](firmware/README.md). The documented upgrade starts from Xiaozhi 1.8.5 with a verified 32 MiB layout and a free second slot. Make two private flash backups before installing anything.
 3. [Try the sample project](docs/memory-team.md). Enable profile tools, team handoffs and Telegram delivery individually when appropriate.
 
+**Already using 1.8.6 at home?** The [optional mobile build](docs/mobile.md) adds a secure WebSocket connection through a tunnel when Watcher joins a saved hotspot. It buffers audio only away from home. The standard installer still builds 1.8.6 for the LAN.
+
 ## How it fits together
 
 ```text

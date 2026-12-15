@@ -2,6 +2,8 @@
 
 **English** · [Русский](README.ru.md)
 
+For an already provisioned board, see the [optional mobile build 1.8.7](../docs/mobile.md). The initial installation and rollback instructions on this page apply to the LAN build only.
+
 **New or unrecognized device?** [Start with your Watcher](start.md) to identify the original firmware, preserve two local copies and screen them offline before building.
 
 This is the device half of [Robot Watcher + Hermes](../README.md). It runs the display, touch controller, wheel, camera and audio transport on the Watcher. The [voice bridge](../bridge/) runs on your computer.

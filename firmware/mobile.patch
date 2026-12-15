@@ -1,0 +1,449 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -5,5 +5,5 @@
+ cmake_minimum_required(VERSION 3.16)
+ 
+-set(PROJECT_VER "1.8.6")
++set(PROJECT_VER "1.8.7")
+ 
+ # Add this line to disable the specific warning
+diff --git a/main/application.cc b/main/application.cc
+--- a/main/application.cc
++++ b/main/application.cc
+@@ -374,9 +374,24 @@
+     });
+     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
+-        if (device_state_ == kDeviceStateSpeaking) {
++        if (protocol_->IsMobile()) {
++            // Keep binary frames ordered with queued tts/start and tts/stop,
++            // even if TLS delivers the control message and voice in one read.
++            if (mobile_queued_.fetch_add(1) >= MAX_DECODE_PACKETS_IN_QUEUE) {
++                mobile_queued_.fetch_sub(1);
++                return;
++            }
++            auto item = std::make_shared<std::unique_ptr<AudioStreamPacket>>(std::move(packet));
++            Schedule([this,item]() {
++                mobile_queued_.fetch_sub(1);
++                if (device_state_ == kDeviceStateSpeaking && !aborted_) {
++                    audio_service_.PushPacketToDecodeQueue(std::move(*item));
++                }
++            });
++        } else if (device_state_ == kDeviceStateSpeaking) {
+             audio_service_.PushPacketToDecodeQueue(std::move(packet));
+         }
+     });
+     protocol_->OnAudioChannelOpened([this, codec, &board]() {
++        audio_service_.SetMobilePlayback(protocol_->IsMobile());
+         board.SetPowerSaveMode(false);
+         if (protocol_->server_sample_rate() != codec->output_sample_rate()) {
+@@ -386,4 +401,5 @@
+     });
+     protocol_->OnAudioChannelClosed([this, &board]() {
++        audio_service_.SetMobilePlayback(false);
+         board.SetPowerSaveMode(true);
+         Schedule([this]() {
+@@ -408,4 +424,5 @@
+                 Schedule([this]() {
+                     if (device_state_ == kDeviceStateSpeaking) {
++                        if (protocol_->IsMobile() && !aborted_) audio_service_.FinishMobilePlayback();
+                         if (listening_mode_ == kListeningModeManualStop) {
+                             SetDeviceState(kDeviceStateIdle);
+@@ -609,4 +626,7 @@
+ #endif
+     } else if (device_state_ == kDeviceStateSpeaking) {
++        // In auto mode the host ignores wake hits caused by speaker echo.
++        // Do not mute the mobile queue on a hit that will not stop TTS.
++        if (protocol_->IsMobile() && listening_mode_ == kListeningModeAutoStop) return;
+         AbortSpeaking(kAbortReasonWakeWordDetected);
+     } else if (device_state_ == kDeviceStateActivating) {
+diff --git a/main/application.h b/main/application.h
+--- a/main/application.h
++++ b/main/application.h
+@@ -81,4 +81,5 @@
+     bool aborted_ = false;
+     std::atomic<int> startup_ticks_{0};
++    std::atomic<int> mobile_queued_{0};
+     int clock_ticks_ = 0;
+     TaskHandle_t check_new_version_task_handle_ = nullptr;
+diff --git a/main/audio/audio_service.cc b/main/audio/audio_service.cc
+--- a/main/audio/audio_service.cc
++++ b/main/audio/audio_service.cc
+@@ -18,4 +18,5 @@
+ #define TAG "AudioService"
+ 
++static_assert(OPUS_FRAME_DURATION_MS == MobilePlayout::kFrameMs);
+ 
+ AudioService::AudioService() {
+@@ -138,10 +139,12 @@
+ void AudioService::Stop() {
+     esp_timer_stop(audio_power_timer_);
++    std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+     service_stopped_ = true;
++    ++decode_epoch_;
++    mobile_playout_.Configure(false);
+     xEventGroupSetBits(event_group_, AS_EVENT_AUDIO_TESTING_RUNNING |
+         AS_EVENT_WAKE_WORD_RUNNING |
+         AS_EVENT_AUDIO_PROCESSOR_RUNNING);
+ 
+-    std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+     audio_encode_queue_.clear();
+     audio_decode_queue_.clear();
+@@ -284,4 +287,7 @@
+         auto task = std::move(audio_playback_queue_.front());
+         audio_playback_queue_.pop_front();
++        const bool mobile = mobile_playout_.Enabled();
++        const auto epoch = decode_epoch_;
++        mobile_output_busy_ = mobile;
+         audio_queue_cv_.notify_all();
+         lock.unlock();
+@@ -296,9 +302,19 @@
+         last_output_time_ = std::chrono::steady_clock::now();
+         debug_statistics_.playback_count++;
++
++        if (mobile) {
++            lock.lock();
++            mobile_output_busy_ = false;
++            if (epoch == decode_epoch_) {
++                // The Watcher I2S ring holds up to 6 x 240 samples at 24 kHz.
++                mobile_dma_until_ms_ = esp_timer_get_time() / 1000 + OPUS_FRAME_DURATION_MS;
++            }
++            audio_queue_cv_.notify_all();
++        }
+ 
+ #if CONFIG_USE_SERVER_AEC
+         /* Record the timestamp for server AEC */
+         if (task->timestamp > 0) {
+-            lock.lock();
++            if (!lock.owns_lock()) lock.lock();
+             timestamp_queue_.push_back(task->timestamp);
+         }
+@@ -312,9 +328,23 @@
+     while (true) {
+         std::unique_lock<std::mutex> lock(audio_queue_mutex_);
+-        audio_queue_cv_.wait(lock, [this]() {
+-            return service_stopped_ ||
+-                (!audio_encode_queue_.empty() && audio_send_queue_.size() < MAX_SEND_PACKETS_IN_QUEUE) ||
+-                (!audio_decode_queue_.empty() && audio_playback_queue_.size() < MAX_PLAYBACK_TASKS_IN_QUEUE);
+-        });
++        bool can_decode = false;
++        while (!service_stopped_) {
++            int wait_ms = 0;
++            if (!audio_decode_queue_.empty() && audio_playback_queue_.size() < MAX_PLAYBACK_TASKS_IN_QUEUE) {
++                if (mobile_playout_.Holding()) {
++                    wait_ms = mobile_playout_.WaitMs(esp_timer_get_time() / 1000, audio_decode_queue_.size());
++                }
++                can_decode = wait_ms == 0;
++            }
++            // Keep the encoder available while compressed input accumulates.
++            if (can_decode || (!audio_encode_queue_.empty() && audio_send_queue_.size() < MAX_SEND_PACKETS_IN_QUEUE)) {
++                break;
++            }
++            if (wait_ms) {
++                audio_queue_cv_.wait_for(lock, std::chrono::milliseconds(wait_ms));
++            } else {
++                audio_queue_cv_.wait(lock);
++            }
++        }
+         if (service_stopped_) {
+             break;
+@@ -322,7 +352,10 @@
+ 
+         /* Decode the audio from decode queue */
+-        if (!audio_decode_queue_.empty() && audio_playback_queue_.size() < MAX_PLAYBACK_TASKS_IN_QUEUE) {
++        if (can_decode) {
+             auto packet = std::move(audio_decode_queue_.front());
+             audio_decode_queue_.pop_front();
++            const auto epoch = decode_epoch_;
++            decoding_ = true;
++            SetDecodeSampleRate(packet->sample_rate, packet->frame_duration);
+             audio_queue_cv_.notify_all();
+             lock.unlock();
+@@ -332,5 +365,4 @@
+             task->timestamp = packet->timestamp;
+ 
+-            SetDecodeSampleRate(packet->sample_rate, packet->frame_duration);
+             if (opus_decoder_->Decode(std::move(packet->payload), task->pcm)) {
+                 // Resample if the sample rate is different
+@@ -343,10 +375,13 @@
+ 
+                 lock.lock();
+-                audio_playback_queue_.push_back(std::move(task));
+-                audio_queue_cv_.notify_all();
++                if (epoch == decode_epoch_) {
++                    audio_playback_queue_.push_back(std::move(task));
++                }
+             } else {
+                 ESP_LOGE(TAG, "Failed to decode audio");
+                 lock.lock();
+             }
++            decoding_ = false;
++            audio_queue_cv_.notify_all();
+             debug_statistics_.decode_count++;
+         }
+@@ -435,4 +470,14 @@
+         }
+     }
++    if (mobile_playout_.Enabled()) {
++        if (wait) {
++            // PlaySound uses blocking insertion for local prompts.
++            mobile_playout_.Reset();
++        } else {
++            const auto now = esp_timer_get_time() / 1000;
++            mobile_playout_.Arrive(now, audio_decode_queue_.empty() && audio_playback_queue_.empty()
++                && !decoding_ && !mobile_output_busy_ && now >= mobile_dma_until_ms_);
++        }
++    }
+     audio_decode_queue_.push_back(std::move(packet));
+     audio_queue_cv_.notify_all();
+@@ -559,8 +604,45 @@
+     std::lock_guard<std::mutex> lock(audio_queue_mutex_);
+     return audio_encode_queue_.empty() && audio_decode_queue_.empty() && audio_playback_queue_.empty() && audio_testing_queue_.empty();
++}
++
++void AudioService::SetMobilePlayback(bool enabled) {
++    std::lock_guard<std::mutex> lock(audio_queue_mutex_);
++    mobile_playout_.Configure(enabled);
++    mobile_dma_until_ms_ = 0;
++    audio_queue_cv_.notify_all();
++}
++
++void AudioService::FinishMobilePlayback() {
++    std::unique_lock<std::mutex> lock(audio_queue_mutex_);
++    if (!mobile_playout_.Enabled()) return;
++
++    // Called on normal tts/stop only. Release even a single late frame before
++    // listening resets the decoder. Never wait for packets still on the wire.
++    mobile_playout_.Finish();
++    audio_queue_cv_.notify_all();
++    const auto epoch = decode_epoch_;
++    const auto cancelled = [&]() {
++        return service_stopped_ || !mobile_playout_.Enabled() || epoch != decode_epoch_;
++    };
++    constexpr auto max_drain = std::chrono::milliseconds(
++        (MAX_DECODE_PACKETS_IN_QUEUE + MAX_PLAYBACK_TASKS_IN_QUEUE + 4) * OPUS_FRAME_DURATION_MS);
++    if (!audio_queue_cv_.wait_for(lock, max_drain, [&]() {
++        return cancelled() || (!decoding_ && !mobile_output_busy_ &&
++            audio_decode_queue_.empty() && audio_playback_queue_.empty());
++    })) {
++        ESP_LOGW(TAG, "Mobile playback drain timed out");
++        return;
++    }
++    const auto remaining = mobile_dma_until_ms_ - esp_timer_get_time() / 1000;
++    if (!cancelled() && remaining > 0) {
++        audio_queue_cv_.wait_for(lock, std::chrono::milliseconds(remaining), cancelled);
++    }
+ }
+ 
+ void AudioService::ResetDecoder() {
+     std::lock_guard<std::mutex> lock(audio_queue_mutex_);
++    ++decode_epoch_;
++    mobile_playout_.Reset();
++    mobile_dma_until_ms_ = 0;
+     opus_decoder_->ResetState();
+     timestamp_queue_.clear();
+@@ -584,3 +666,3 @@
+         esp_timer_stop(audio_power_timer_);
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/main/audio/audio_service.h b/main/audio/audio_service.h
+--- a/main/audio/audio_service.h
++++ b/main/audio/audio_service.h
+@@ -19,4 +19,5 @@
+ #include "audio_codec.h"
+ #include "audio_processor.h"
++#include "mobile_playout.h"
+ #include "processors/audio_debugger.h"
+ #include "wake_word.h"
+@@ -106,4 +107,6 @@
+     void PlaySound(const std::string_view& sound);
+     bool ReadAudioData(std::vector<int16_t>& data, int sample_rate, int samples);
++    void SetMobilePlayback(bool enabled);
++    void FinishMobilePlayback();
+     void ResetDecoder();
+ 
+@@ -134,4 +137,9 @@
+     std::deque<std::unique_ptr<AudioTask>> audio_encode_queue_;
+     std::deque<std::unique_ptr<AudioTask>> audio_playback_queue_;
++    MobilePlayout mobile_playout_;
++    bool decoding_ = false;
++    bool mobile_output_busy_ = false;
++    uint32_t decode_epoch_ = 0;
++    int64_t mobile_dma_until_ms_ = 0;
+     // For server AEC
+     std::deque<uint32_t> timestamp_queue_;
+@@ -155,3 +163,3 @@
+ };
+ 
+-#endif
+\ No newline at end of file
++#endif
+diff --git a/main/ota.cc b/main/ota.cc
+--- a/main/ota.cc
++++ b/main/ota.cc
+@@ -2,4 +2,5 @@
+ #include "system_info.h"
+ #include "settings.h"
++#include "mobile_wifi.h"
+ #include "assets/lang_config.h"
+ 
+@@ -80,4 +81,15 @@
+     ESP_LOGI(TAG, "Current version: %s", current_version_.c_str());
+ 
++    const auto network = watcher::CurrentSsid();
++    const auto home = Settings("websocket").GetString("home_ssid");
++    // The previous release stores home_ssid before starting the OTA.
++    if (network.empty() || home.empty() || network != home) {
++        // Never expose the home provisioning URL or the board report on a hotspot.
++        // Use the cached WSS endpoint. No remote update or activation is allowed.
++        auto zone = Settings("websocket").GetString("local_tz");
++        if (!zone.empty()) { setenv("TZ",zone.c_str(),1); tzset(); }
++        if (!network.empty()) watcher::PrepareClock();
++        return true;
++    }
+     std::string url = GetCheckVersionUrl();
+     if (url.length() < 10) {
+@@ -177,4 +189,11 @@
+             }
+         }
++        if (settings.GetString("home_ssid") != network) settings.SetString("home_ssid", network);
++        // Removing the optional route on the host also disables cached mobile access.
++        if (!cJSON_IsString(cJSON_GetObjectItem(websocket, "away_url")) ||
++            !cJSON_IsString(cJSON_GetObjectItem(websocket, "away_token"))) {
++            if (!settings.GetString("away_url").empty()) settings.EraseKey("away_url");
++            if (!settings.GetString("away_token").empty()) settings.EraseKey("away_token");
++        }
+         has_websocket_config_ = true;
+     } else {
+@@ -195,5 +214,15 @@
+             // 如果有时区偏移，计算本地时间
+             if (cJSON_IsNumber(timezone_offset)) {
+-                ts += (timezone_offset->valueint * 60 * 1000); // 转换分钟为毫秒
++                // Keep the system clock in UTC for certificate validity checks.
++                int minutes = timezone_offset->valueint;
++                if (minutes >= -720 && minutes <= 840) {
++                    char zone[24];
++                    snprintf(zone, sizeof(zone), "UTC%c%d:%02d", minutes >= 0 ? '-' : '+',
++                             std::abs(minutes)/60, std::abs(minutes)%60);
++                    setenv("TZ", zone, 1);
++                    tzset();
++                    Settings clock("websocket",true);
++                    if (clock.GetString("local_tz") != zone) clock.SetString("local_tz",zone);
++                }
+             }
+             
+diff --git a/main/protocols/protocol.h b/main/protocols/protocol.h
+--- a/main/protocols/protocol.h
++++ b/main/protocols/protocol.h
+@@ -62,4 +62,5 @@
+     void OnNetworkError(std::function<void(const std::string& message)> callback);
+ 
++    virtual bool IsMobile() const { return false; }
+     virtual bool Start() = 0;
+     virtual bool OpenAudioChannel() = 0;
+diff --git a/main/protocols/websocket_protocol.cc b/main/protocols/websocket_protocol.cc
+--- a/main/protocols/websocket_protocol.cc
++++ b/main/protocols/websocket_protocol.cc
+@@ -4,8 +4,11 @@
+ #include "application.h"
+ #include "settings.h"
++#include "mobile_wifi.h"
+ 
+ #include <cstring>
+ #include <cJSON.h>
+ #include <esp_log.h>
++#include <esp_app_desc.h>
++#include <esp_ota_ops.h>
+ #include <arpa/inet.h>
+ #include "assets/lang_config.h"
+@@ -84,4 +87,23 @@
+     std::string url = settings.GetString("url");
+     std::string token = settings.GetString("token");
++    const auto home = settings.GetString("home_ssid");
++    const auto ssid = watcher::CurrentSsid();
++    const auto away_url = settings.GetString("away_url");
++    const auto away_token = settings.GetString("away_token");
++    const auto route = watcher::SelectRoute(ssid, home, away_url, away_token);
++    mobile_ = route == watcher::Route::Away;
++    if (mobile_ && !watcher::PrepareClock()) {
++        // A cold boot may still be waiting for SNTP at the first click.
++        for (int n = 0; n < 30 && std::time(nullptr) < 1735689600; ++n)
++            vTaskDelay(pdMS_TO_TICKS(100));
++    }
++    if (route == watcher::Route::Offline || (mobile_ && std::time(nullptr) < 1735689600)) {
++        SetError(Lang::Strings::SERVER_NOT_CONNECTED);
++        return false;
++    }
++    if (mobile_) {
++        url = away_url;
++        token = away_token;
++    }
+     int version = settings.GetInt("version");
+     if (version != 0) {
+@@ -93,4 +115,7 @@
+     auto network = Board::GetInstance().GetNetwork();
+     websocket_ = network->CreateWebSocket(1);
++    // Clear old upload credentials before receiving hello and MCP initialize,
++    // which can arrive together in a single read.
++    if (auto* camera = Board::GetInstance().GetCamera()) camera->SetExplainUrl("", "");
+     if (websocket_ == nullptr) {
+         ESP_LOGE(TAG, "Failed to create websocket");
+@@ -147,5 +172,5 @@
+         } else {
+             // Parse JSON data
+-            auto root = cJSON_Parse(data);
++            auto root = cJSON_ParseWithLength(data, len);
+             auto type = cJSON_GetObjectItem(root, "type");
+             if (cJSON_IsString(type)) {
+@@ -158,5 +183,5 @@
+                 }
+             } else {
+-                ESP_LOGE(TAG, "Missing message type, data: %s", data);
++                ESP_LOGE(TAG, "Missing message type");
+             }
+             cJSON_Delete(root);
+@@ -172,5 +197,5 @@
+     });
+ 
+-    ESP_LOGI(TAG, "Connecting to websocket server: %s with version: %d", url.c_str(), version_);
++    ESP_LOGI(TAG, "Connecting to voice service (%s), version %d", mobile_ ? "mobile" : "home", version_);
+     if (!websocket_->Connect(url.c_str())) {
+         ESP_LOGE(TAG, "Failed to connect to websocket server");
+@@ -204,4 +229,11 @@
+     cJSON* root = cJSON_CreateObject();
+     cJSON_AddStringToObject(root, "type", "hello");
++    cJSON_AddStringToObject(root, "watcher_firmware", esp_app_get_description()->version);
++    cJSON_AddBoolToObject(root, "mobile", mobile_);
++    esp_ota_img_states_t state;
++    const auto* part = esp_ota_get_running_partition();
++    if (part && esp_ota_get_state_partition(part, &state) == ESP_OK) {
++        cJSON_AddBoolToObject(root, "ota_valid", state == ESP_OTA_IMG_VALID);
++    }
+     cJSON_AddNumberToObject(root, "version", version_);
+     cJSON* features = cJSON_CreateObject();
+diff --git a/main/protocols/websocket_protocol.h b/main/protocols/websocket_protocol.h
+--- a/main/protocols/websocket_protocol.h
++++ b/main/protocols/websocket_protocol.h
+@@ -16,4 +16,5 @@
+     ~WebsocketProtocol();
+ 
++    bool IsMobile() const override { return mobile_; }
+     bool Start() override;
+     bool SendAudio(std::unique_ptr<AudioStreamPacket> packet) override;
+@@ -26,4 +27,5 @@
+     std::unique_ptr<WebSocket> websocket_;
+     int version_ = 1;
++    bool mobile_ = false;
+ 
+     void ParseServerHello(const cJSON* root);
+diff --git a/main/settings.cc b/main/settings.cc
+--- a/main/settings.cc
++++ b/main/settings.cc
+@@ -73,4 +73,5 @@
+         if (ret != ESP_ERR_NVS_NOT_FOUND) {
+             ESP_ERROR_CHECK(ret);
++            dirty_ = true;
+         }
+     } else {
