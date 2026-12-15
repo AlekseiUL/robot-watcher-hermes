@@ -799,6 +799,9 @@ class Conversation:
             async def notice():
                 delay, phrase = await progress_notice(started)
                 await asyncio.sleep(delay)
+                # The final reply can arrive while the microphone is still open.
+                # Its arrival cancels this timer before any notice reaches Opus.
+                await self.quiet.wait()
                 if n == 0:
                     words.put_nowait((phrase, "thinking"))
 
@@ -898,7 +901,7 @@ class Conversation:
                             continue
                         failure = RenderFailure()
                         break
-                    if face == "thinking" and words.qsize():
+                    if face == "thinking" and (words.qsize() or not self.quiet.is_set()):
                         # Do not play a notice overtaken by the actual answer.
                         continue
                     packets = await asyncio.to_thread(stream.feed, pcm + bytes(4800))

@@ -222,3 +222,37 @@ class DeliveryPipeline(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(job.done())
         self.assertTrue(stopped.is_set())
         await slot.close()
+
+    async def test_stale_tool_notice_never_precedes_a_ready_answer(self):
+        # Another utterance keeps the mic open until after the tool finishes.
+        sent = []
+        timer = asyncio.Event()
+
+        async def notice(_):
+            timer.set()
+            return 0, "Жду результат."
+
+        async def answer(question, engine, *, emit, **kwargs):
+            await timer.wait()
+            await asyncio.sleep(0.035)
+            emit("Нашёл три совпадения.")
+
+        async def capture(frames, now):
+            while (row := await frames.get()) is not None:
+                if row[0]:
+                    sent.append(row[0])
+
+        socket = SimpleNamespace(closed=False, send_json=AsyncMock(), send_bytes=AsyncMock())
+        synth = AsyncMock(return_value=bytes(5760))
+        conv = voice.Conversation(socket, SimpleNamespace(ask=answer), AsyncMock(), synth)
+        self.addCleanup(conv.decoder.close)
+        conv.quiet.clear()
+        with (
+            patch.object(voice, "progress_notice", notice),
+            patch.object(conv, "_transmit", capture),
+        ):
+            await asyncio.wait_for(
+                conv.stream_reply("Сколько совпадений?", object(), None, 0, None), 1
+            )
+        self.assertEqual(sent, ["Нашёл три совпадения."])
+        synth.assert_awaited_once_with("Нашёл три совпадения.")
