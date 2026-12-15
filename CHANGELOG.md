@@ -4,7 +4,13 @@
 
 ## Unreleased
 
-These changes run on the host. Watcher firmware stays at 1.8.6.
+### Optional 1.8.7 build
+
+- [Mobile mode](docs/mobile.md) adds a separate, opt-in loopback listener for voice and requested snapshots. Pairing and firmware updates stay on the LAN.
+- Watcher selects the route for each new conversation. Away from home it can queue 5–8 Opus packets to absorb jitter. The initial hold ends within 360 ms of the first packet.
+- A reference device booted 1.8.7 and passed home voice and camera checks. A software client tested the external connection. The public build has not been flashed to hardware. The standard installer still targets 1.8.6.
+
+### Voice bridge
 
 - If the answer arrives while you are still speaking, the bridge skips the pending progress announcement.
 - The bridge can load Hermes modules for the next question during playback. A tool-free reply can play before the worker exits once the question and final answer match the saved session.

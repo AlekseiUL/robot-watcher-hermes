@@ -5,6 +5,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from multidict import CIMultiDict
+
 from one_update import Once, web
 
 
@@ -18,12 +20,16 @@ class UpdateTest(unittest.IsolatedAsyncioTestCase):
                       ota=dict(label="ota_0"), flash_size=33554432,
                       partition_table=[dict(label="ota_"+str(i), type=0, size=0xc00000,
                                             address=0x200000 + i*0xc00000) for i in range(2)])
-        req = SimpleNamespace(remote="192.0.2.9", headers={"Device-Id": "test"},
+        req = SimpleNamespace(remote="192.0.2.9", headers=CIMultiDict({"Device-Id": "test"}),
                               method="POST", query_string="", read=AsyncMock())
         async def reply():
             req.read.return_value = json.dumps(report).encode()
             return json.loads((await service.ota(req)).body)
         req.headers["Origin"] = "test"
+        with self.assertRaises(web.HTTPForbidden):
+            await reply()
+        del req.headers["Origin"]
+        req.headers.add("device-id", "test")
         with self.assertRaises(web.HTTPForbidden):
             await reply()
         req.headers.clear()

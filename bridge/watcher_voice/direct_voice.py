@@ -36,6 +36,7 @@ from voice_stop import end_conversation
 from voice_delivery import ImportSlot
 from collections import deque
 from voice_camera import CameraServer
+from voice_mobile import LOOPBACK, VOICE_PATH, attach_origin, home_ssid, load_mobile, mobile_app
 from voice_display import Screen, expression, intent as display_intent
 from voice_knowledge import SOURCES, PRIVATE
 from voice_speech import synthesize, transcribe, speaker_chunk
@@ -56,6 +57,7 @@ FOLLOW_TTL = 90
 FRAME_SECONDS = 0.060
 SEND_AHEAD = 2 * FRAME_SECONDS
 DRAIN_MARGIN = 0.21
+SCREEN_VERSIONS = ("1.8.6", "1.8.7")
 
 
 class RenderFailure(Exception):
@@ -318,7 +320,8 @@ class SpeechBuffer:
 
 
 class Conversation:
-    def __init__(self, ws, agent, stt, tts):
+    def __init__(self, ws, agent, stt, tts, *, away=False):
+        self.drain_margin = DRAIN_MARGIN + (0.50 if away else 0.0)
         self.ws, self.agent, self.stt, self.tts = ws, agent, stt, tts
         self.sid = uuid.uuid4().hex
         self.task = None
@@ -366,7 +369,7 @@ class Conversation:
 
     async def _caption(self, text):
         if (
-            self.screen.firmware == "1.8.6"
+            self.screen.firmware in SCREEN_VERSIONS
             and self.listening
             and not self.speaking
             and not self.ending
@@ -486,7 +489,7 @@ class Conversation:
         # any more packets. A possible new onset gets time to cross hysteresis.
         deadline = now + duration - CANDIDATE
         if (
-            self.screen.firmware == "1.8.6"
+            self.screen.firmware in SCREEN_VERSIONS
             and question
             and duration > self.pauses[0]
             and deadline - time.monotonic() > 0.22
@@ -812,7 +815,7 @@ class Conversation:
                     and not n
                     and not self.speaking
                     and not self.ending
-                    and self.screen.firmware == "1.8.6"
+                    and self.screen.firmware in SCREEN_VERSIONS
                     and not self.ws.closed
                 ):
                     # Caption only. Do not switch the board to TTS, block audio,
@@ -936,7 +939,7 @@ class Conversation:
         while (part := await frames.get()) is not None:
             if isinstance(part, RenderFailure):
                 if count:
-                    await asyncio.sleep(max(0, deadline + DRAIN_MARGIN - time.monotonic()))
+                    await asyncio.sleep(max(0, deadline + self.drain_margin - time.monotonic()))
                 raise part
             text, packets, face = part
             if not packets:
@@ -998,10 +1001,10 @@ class Conversation:
             if (
                 face == "thinking"
                 and self.mode == "auto"
-                and self.screen.firmware == "1.8.6"
+                and self.screen.firmware in SCREEN_VERSIONS
                 and frames.empty()
             ):
-                await asyncio.sleep(max(0, deadline + DRAIN_MARGIN - time.monotonic()))
+                await asyncio.sleep(max(0, deadline + self.drain_margin - time.monotonic()))
                 if frames.empty() and not self.ending and not self.ws.closed:
                     # An interim voice notice is a complete audio segment. Free the
                     # board microphone while the original work continues.
@@ -1012,7 +1015,7 @@ class Conversation:
                     await asyncio.sleep(0.12)
         if count == 0:
             raise ValueError("empty audio")
-        await asyncio.sleep(max(0, deadline + DRAIN_MARGIN - time.monotonic()))
+        await asyncio.sleep(max(0, deadline + self.drain_margin - time.monotonic()))
         LOG.info(
             "playback drained frames=%d audio=%.2f stalls=%d", count, count * FRAME_SECONDS, stalls
         )
@@ -1294,14 +1297,14 @@ class Conversation:
             if old != self.camera.stage:
                 LOG.info("camera discovery %s", self.camera.stage)
         elif kind == "abort":
-            # During automatic playback the 1.8.6 wake detector can hear
+            # During automatic playback the wake detector can hear
             # the loudspeaker. Wheel and touch interrupts have no reason.
             wake = cmd.get("reason") == "wake_word_detected"
             ignore = (
                 wake
                 and self.speaking
                 and self.mode == "auto"
-                and self.screen.firmware in (None, "1.8.6")
+                and self.screen.firmware in (None, *SCREEN_VERSIONS)
             )
             source = "wake" if wake else ("other" if "reason" in cmd else "untagged")
             LOG.info(
@@ -1476,7 +1479,7 @@ class Conversation:
 
 
 class Service:
-    def __init__(self, config, agent, stt=transcribe, tts=synthesize):
+    def __init__(self, config, agent, stt=transcribe, tts=synthesize, *, mobile=None):
         self.cfg = config
         self.agent, self.stt, self.tts = agent, stt, tts
         self.active = False
@@ -1491,29 +1494,53 @@ class Service:
         for path in (self.route, self.route.rstrip("/")):
             self.app.router.add_get(path, self.ota, allow_head=False)
             self.app.router.add_post(path, self.ota)
-        self.app.router.add_get("/xiaozhi/v1/", self.voice, allow_head=False)
+        self.app.router.add_get(VOICE_PATH, self.voice, allow_head=False)
+        self.mobile = mobile
+        self.mobile_ready = False
+        self.mobile_app = None
+        if mobile and not hmac.compare_digest(mobile.token, self.token):
+            self.mobile_cameras = CameraServer(
+                config, ipaddress.ip_network(LOOPBACK + "/32"), https_host=mobile.hostname
+            )
+            self.mobile_app = mobile_app(mobile, self.voice, self.mobile_cameras)
+            attach_origin(self)
+        elif mobile:
+            LOG.warning("mobile disabled: independent credentials required")
 
-    def check(self, r):
+    def check(self, r, *, away=False):
         source = ipaddress.ip_address(r.remote)
         device = r.headers.get("Device-Id", "").lower()
-        fingerprint = hashlib.sha256(device.encode()).hexdigest()
+        allowed = self.mobile_ready and str(source) == LOOPBACK if away else source in self.network
         if (
-            source not in self.network
+            not allowed
+            or "Origin" in r.headers
+            or any(
+                len(r.headers.getall(k, [])) > 1 for k in ("Device-Id", "Client-Id", "Authorization")
+            )
             or not device
             or not device.isascii()
-            or not hmac.compare_digest(fingerprint, self.cfg["device"])
-            or r.headers.get("Origin")
+            or not hmac.compare_digest(hashlib.sha256(device.encode()).hexdigest(), self.cfg["device"])
         ):
             raise web.HTTPForbidden()
 
     async def ota(self, r):
         self.check(r)
-        await r.read()
+        raw = await r.read()
         LOG.info("ota accepted")
         url = "ws://{}:{}/xiaozhi/v1/".format(self.cfg["host"], self.cfg["port"])
+        websocket = dict(url=url, version=1, token=self.token)
+        if r.method == "POST":
+            ssid = home_ssid(raw)
+            if ssid:
+                websocket["home_ssid"] = ssid
+            if self.mobile_ready:
+                websocket.update(
+                    away_url="wss://" + self.mobile.hostname + VOICE_PATH,
+                    away_token=self.mobile.token,
+                )
         return web.json_response(
             dict(
-                websocket=dict(url=url, version=1, token=self.token),
+                websocket=websocket,
                 server_time=dict(
                     timestamp=int(time.time() * 1000),
                     timezone_offset=int(
@@ -1532,9 +1559,11 @@ class Service:
         )
 
     async def voice(self, r):
-        self.check(r)
+        away = r.app is self.mobile_app
+        self.check(r, away=away)
+        token = self.mobile.token if away else self.token
         if not hmac.compare_digest(
-            r.headers.get("Authorization", "").encode(), ("Bearer " + self.token).encode()
+            r.headers.get("Authorization", "").encode("utf8", "replace"), ("Bearer " + token).encode()
         ):
             raise web.HTTPForbidden()
         if self.active:
@@ -1543,8 +1572,9 @@ class Service:
         ws = web.WebSocketResponse(max_msg_size=32768, compress=False, heartbeat=22)
         try:
             await ws.prepare(r)
-            dialog = Conversation(ws, self.agent, self.stt, self.tts)
-            dialog.camera = self.cameras.session(dialog.send, r.remote, r.headers.get("Client-Id"))
+            dialog = Conversation(ws, self.agent, self.stt, self.tts, away=away)
+            cameras = self.mobile_cameras if away else self.cameras
+            dialog.camera = cameras.session(dialog.send, r.remote, r.headers.get("Client-Id"))
             await dialog.run()
         except Exception as exc:
             LOG.warning("stream closed error=%s", type(exc).__name__)
@@ -1569,7 +1599,7 @@ def main():
     LOG.handlers = [handler]
     LOG.propagate = False
     LOG.setLevel(logging.INFO)
-    server = Service(cfg, ProfileAgent(STATE))
+    server = Service(cfg, ProfileAgent(STATE), mobile=load_mobile(STATE))
     LOG.info("starting")
     from voice_camera_intent import warm
 
