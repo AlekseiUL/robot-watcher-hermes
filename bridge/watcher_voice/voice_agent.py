@@ -335,6 +335,9 @@ def main():
     from hermes_adapter import bootstrap
 
     bootstrap()
+    # Bootstrap may re-exec this worker. Consume the launch key once,
+    # before running any tools, and never accept a key from JSON.
+    view_key = os.environ.pop("WATCHER_VIEW_KEY", "")
     from run_agent import AIAgent  # noqa: F401 - preload before reading the turn
     from hermes_cli.runtime_provider import resolve_runtime_with_fallback  # noqa: F401 - preload before reading the turn
 
@@ -345,6 +348,13 @@ def main():
         import agent.codex_runtime  # noqa: F401 - preload before reading the turn
         from openai import OpenAI  # noqa: F401 - preload before reading the turn
     request = json.loads(sys.stdin.readline())
+    request.pop("_watcher_view_key", None)
+    if (
+        "--voice-preload" in sys.argv
+        and "watcher_photo" in request
+        and re.fullmatch("[0-9a-f]{64}", view_key)
+    ):
+        request["_watcher_view_key"] = bytes.fromhex(view_key)
     if (
         request.get("voice_gate") is True
         and "--voice-preload" in sys.argv

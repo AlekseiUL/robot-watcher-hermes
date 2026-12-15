@@ -35,6 +35,7 @@ For help from an AI agent, open this repository in Codex or Hermes and ask it to
 | Say this to the Watcher | What happens |
 | --- | --- |
 | «Что готово по проекту Орбита?» | Hermes reads the current project note. The [example workspace](examples/workspace/) contains a small exhibition project. |
+| «Гермес, через три секунды сделай фото и скажи, что перед тобой» | The [local camera model](docs/camera.md) interprets the request. Hermes uses one image for the description and follow-up questions. |
 | «Сделай фотку» → «Прочитай текст» → «Переведи на английский» | The [camera and album](docs/camera.md) keep track of the selected frame across turns. |
 | «Сколько фотографий было вчера?» | The bridge counts local photos using the configured time zone. |
 | «Отправь последнюю фотографию мне в Телеграм» | Optional private delivery uses a verified recipient and checks the Telegram receipt. |

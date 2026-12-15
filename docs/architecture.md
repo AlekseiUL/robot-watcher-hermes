@@ -22,6 +22,10 @@ Optional `dialog-timing.json` in the private state directory is read when a conn
 
 The normal value can range from 800 to 2000 ms. The unfinished value must be at least as long and at most 4500 ms. Invalid values use defaults. Check pauses with both a short complete question and a sentence that trails off. Measure to the first meaningful spoken phrase. Provider and network delays vary.
 
+For an ordinary voice question the bridge starts one clock when it sends the request to Hermes. The worker has 11 seconds to confirm receipt over the private pipe. The bridge verifies the turn key and session. A valid confirmation allows **30 seconds total from the original request** for the first reply fragment or tool start. Repeated confirmations and audio drafts cannot extend this time. A tool that has started uses the profile's own limits. The bridge never retries a timed-out request automatically.
+
+Check `service.log` in the private state directory for `stage=startup` if the worker failed to confirm receipt or `stage=reply` if it confirmed and then missed the reply deadline. Camera requests have separate timeouts.
+
 ## Agent boundaries
 
 - The default route can consult the profile, history available to it and the selected [workspace](memory-team.md). Deterministic handlers manage the screen, photos and explicitly enabled handoffs.

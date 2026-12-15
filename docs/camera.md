@@ -11,6 +11,9 @@ The speech rules in this build use Russian. Start with a printed test card that 
 | Say | What happens |
 | --- | --- |
 | «Гермес, сделай фотку» | Take one photo and save it locally. |
+| «Гермес, через три секунды сделай фото и скажи, что перед тобой» | Wait for the timer, save one shot and describe that image. |
+| «Какого он цвета?» | Use the selected image again. You can move the object away before asking to check that no new photo is taken. |
+| «Что я держу в руке?» | A request to see what you are holding can take a new shot without the word «фото». |
 | «Прочитай текст на фото» | Ask the configured Hermes vision model to read the selected picture. |
 | «Переведи на английский» | Continue working with the same frame while it is in focus. |
 | «Сколько фото ты сделал вчера?» | Count saved photos locally. |
@@ -20,6 +23,16 @@ The speech rules in this build use Russian. Start with a printed test card that 
 | «Забудь снимок» | Clear the conversation selection. The file stays in the album. |
 
 A request to look through the camera can also create a new photo. Say «Опиши последнее фото» to use an existing shot. When a time or date matches multiple images, give a number. The bridge keeps the list in capture order, even when only three descriptions are read aloud. A failed capture blocks automatic reuse of an older shot.
+
+## Camera requests and timing
+
+New online installations include MiniLM. If you used the wizard before this update, run `./setup.sh --camera-intent` from the updated checkout and restart the bridge. See [offline instructions](first-run.md#offline-installation-and-recovery) or [manual setup](setup.md#optional-camera-model) for other installations.
+
+MiniLM runs locally and interprets the whole Russian request. With a picture selected, «Что ты видишь?» asks about that picture. Say «Посмотри на меня» to take a fresh shot instead. Speech recognition and classification can make mistakes. The classifier cannot authorize a Telegram delivery or a team request.
+
+- Ask for a single shot with a delay of **1 to 30 seconds**, using a whole number. The bridge counts from the estimated end of speech in automatic mode or from the end of recording in manual mode. It still waits for a complete request. The default pause of about 1.2 seconds can delay a one-second shot.
+- Starting to speak again in automatic mode, interrupting the turn or disconnecting cancels a pending timer. The bridge skips a shot if it misses the deadline by more than 0.45 seconds. An immediate request older than five seconds also expires.
+- Timing refers to the command sent to the Watcher. The sensor and network can add a delay before you see the preview.
 
 ## Local storage and privacy
 
@@ -55,5 +68,7 @@ python -m unittest test_voice_album test_voice_camera test_voice_camera_phrases 
   test_voice_gallery test_voice_photo_actions test_voice_photo_dates \
   test_voice_photo_delivery test_photo_followup test_voice_vision_followup
 ```
+
+To test the classifier with real model files, also run `python -m unittest test_camera_intent` in the same folder with the camera packages installed and `WATCHER_STATE` pointing to the directory that contains `camera-model-v1/`.
 
 These checks use temporary albums, generated pixels, fake gateway responses and mocked camera uploads. They do not verify physical optics, the live vision provider or delivery to a real chat.

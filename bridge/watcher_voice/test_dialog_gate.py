@@ -21,12 +21,18 @@ q=json.loads(sys.stdin.readline())
 key=q['stream_key']
 root=q['root_session_id']
 assert q['voice_gate']
+if sys.argv[1]=='silent': time.sleep(5)
 print(json.dumps(dict(voice_ready=True,key=key,root_session_id=root)),flush=True)
 if sys.argv[1]=='bad':
  print(json.dumps(dict(tool_start=True,key='wrong',root_session_id=root)),flush=True)
  sys.exit()
 if sys.argv[1]=='wait': time.sleep(.6)
-if sys.argv[1]!='plain':
+if sys.argv[1]=='delayed': time.sleep(.55)
+if sys.argv[1]=='repeat':
+ for i in range(10):
+  time.sleep(.13)
+  print(json.dumps(dict(voice_ready=True,key=key,root_session_id=root)),flush=True)
+if sys.argv[1] not in ('plain','delayed','repeat'):
  gate=ToolStart(q,sys.stdin,sys.stdout)
  gate('123','not-for-output',dict(value='private'))
  gate('124','not-for-output',{})
@@ -130,6 +136,37 @@ class Pipe(unittest.IsolatedAsyncioTestCase):
                 None,
                 pcm=tone(550) + quiet(680),
             )
+
+    async def timed_turn(self, mode, budget):
+        self.mode = mode
+        with (
+            patch("direct_voice.NO_ACTION_LIMIT", 0.30),
+            patch("direct_voice.READY_REPLY_LIMIT", budget),
+        ):
+            self.c.task = asyncio.create_task(self._run())
+            await asyncio.wait_for(self.c.task, 3)
+        return [a.args[0] for a in self.c.tts.await_args_list]
+
+    async def test_authenticated_agent_may_finish_after_startup_budget(self):
+        self.assertEqual(await self.timed_turn("delayed", 1.5), ["Тест выполнен."])
+        self.assertFalse(self.marker.exists())
+
+    async def test_slow_first_tool_is_acknowledged_once(self):
+        self.assertEqual(await self.timed_turn("wait", 1.5), ["Тест выполнен."])
+        self.assertEqual(self.marker.read_text(), "1")
+
+    async def test_local_listen_does_not_extend_stalled_startup(self):
+        self.assertEqual(await self.timed_turn("silent", 8), ["Ответ не пришёл вовремя."])
+        self.assertFalse(self.marker.exists())
+
+    async def test_repeated_ready_cannot_keep_turn_alive(self):
+        spoken = await self.timed_turn("repeat", 0.62)
+        self.assertEqual(len(spoken), 1)
+        self.assertIn("не успел", spoken[0].lower())
+        self.assertFalse(self.marker.exists())
+        self.assertFalse(self.c.agent.lock.locked())
+        self.c.tts.reset_mock()
+        self.assertEqual(await self.timed_turn("plain", 1.5), ["Тест выполнен."])
 
     async def test_after_tool_no_restart(self):
         self.mode = "slow"

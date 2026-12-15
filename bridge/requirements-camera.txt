@@ -1,0 +1,4 @@
+# Local intent classification in the bridge interpreter.
+numpy>=1.26,<3
+onnxruntime>=1.21,<2
+tokenizers>=0.21,<1

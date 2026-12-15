@@ -68,6 +68,18 @@ Expected SHA-256 is `04cc9b1d08ce38bcaa9d02c488d80d3e6806d17f7eaa7c95982f36a3cbf
 
 The default speaker is `eugene`. Write `aidar` or `eugene` as the only line in `$WATCHER_STATE/silero-voice` and reconnect to switch speakers. Both voices use the same package. On macOS the local Milena voice can provide fallback speech if installed.
 
+### Optional camera model
+
+For more flexible [camera requests](camera.md), download `model_optimized.onnx` and `tokenizer.json` from the pinned [multilingual MiniLM ONNX revision](https://huggingface.co/qdrant/paraphrase-multilingual-MiniLM-L12-v2-onnx-Q/tree/faf4aa4225822f3bc6376869cb1164e8e3feedd0) into a private folder outside the checkout. Set `CAMERA_MODEL_DIR` to that folder. Verify both SHA-256 digests against [the bridge constants](../bridge/watcher_voice/voice_camera_intent.py). Install in the active bridge environment only. Leave the Hermes environment unchanged.
+
+```bash
+python -m pip install -r bridge/requirements-camera.txt
+mkdir -m 0700 "$WATCHER_STATE/camera-model-v1" &&
+  install -m 0600 "$CAMERA_MODEL_DIR/model_optimized.onnx" "$CAMERA_MODEL_DIR/tokenizer.json" "$WATCHER_STATE/camera-model-v1/"
+```
+
+After starting the bridge, look for `camera intent ready` in its private `service.log`. With no model directory the bridge uses the original camera rules and supports timed shots. If an installed model fails validation, set the damaged directory aside privately and install verified files again.
+
 ## 5. Pair one Watcher
 
 Reserve a stable address for the bridge host. Set `LAN_IP` to that computer's Wi-Fi or Ethernet IPv4 address. The device must be on the same /24. The host must accept incoming TCP on the chosen port from the Watcher. Pair privately using the station Wi-Fi MAC that the board sends in `Device-Id`. The router's client list can help identify it. Never paste the generated URL into a shared issue.

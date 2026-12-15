@@ -36,7 +36,8 @@ from watcher_config import STATE, WORKSPACE
 LOG = logging.getLogger("watcher.direct")
 MAX_SPEECH = 32000 * 45
 OPEN_GRACE = 0.85
-NO_ACTION_LIMIT = 11.0
+NO_ACTION_LIMIT = 11.0  # Startup without a verified worker.
+READY_REPLY_LIMIT = 30.0  # Total from the request until the first answer or tool.
 WAIT_HINT = 6.0
 FOLLOW_LIMIT = 3
 FOLLOW_TTL = 90
@@ -65,6 +66,9 @@ class ProfileAgent:
             if self.state == STATE and not poll
             else ROOT.parent / "hermes_adapter.py"
         )
+        # A private, single-request worker verifies the host's view decision
+        # without installing or reloading the camera model in the Hermes profile.
+        view_key = secrets.token_bytes(32) if self.state == STATE and not poll else None
         launch = asyncio.create_task(
             asyncio.create_subprocess_exec(
                 os.environ.get("WATCHER_HERMES_PYTHON") or sys.executable,
@@ -80,12 +84,14 @@ class ProfileAgent:
                 env={
                     k: v
                     for k, v in os.environ.items()
-                    if not k.startswith("HERMES_") and k not in ("PYTHONPATH", "PYTHONHOME")
-                },
+                    if not k.startswith("HERMES_")
+                    and k not in ("PYTHONPATH", "PYTHONHOME", "WATCHER_VIEW_KEY")
+                } | ({"WATCHER_VIEW_KEY": view_key.hex()} if view_key else {}),
             )
         )
         try:
             proc = await asyncio.shield(launch)
+            proc.watcher_view_key = view_key
             yield proc
         finally:
             if proc is None:
@@ -288,6 +294,7 @@ class Conversation:
         self.follow_task = None
         self.follow_vad = EnergyVad()
         self.follow_pcm = bytearray()
+        self.camera_interrupted = asyncio.Event()
         self.quiet = asyncio.Event()
         self.quiet.set()
         self.ending = False
@@ -521,7 +528,21 @@ class Conversation:
                 stage = "tts"
                 await self.play(answer, worker=worker, started=now)
             else:
-                photo, receipt = await prepare(question, self.camera, self.recent)
+                timing = {}
+                if isinstance(self.agent, ProfileAgent) and self.agent.state == STATE:
+                    # The timer belongs to the spoken turn, not the time we
+                    # dequeue it or finish transcribing it.
+                    ended = (result[3] if len(result) > 3 else now - CANDIDATE) if result else now
+                    timing = dict(
+                        ended=ended,
+                        interrupted=self.camera_interrupted,
+                        view_key=getattr(engine, "watcher_view_key", None),
+                        connected=lambda: not (
+                            self.ending or self.ws.closed or self.follow_vad.rising
+                            or not self.quiet.is_set()
+                        ),
+                    )
+                photo, receipt = await prepare(question, self.camera, self.recent, **timing)
                 visual = self.recent.last_command
                 if visual is not None:
                     # On this board SetEmotion hides the hardware JPEG preview.
@@ -593,12 +614,31 @@ class Conversation:
                 and wait_seconds(question, self.pauses) > self.pauses[0]
             )
             closes = now + self.pauses[1] - CANDIDATE + OPEN_GRACE
-            limit = asyncio.timeout(NO_ACTION_LIMIT if photo is None else None)
+            loop = asyncio.get_running_loop()
+            requested = loop.time()
+            ready = False
+            limit = asyncio.timeout_at(requested + NO_ACTION_LIMIT if photo is None else None)
 
             def phase(event):
+                nonlocal ready
                 if event == "onset":
                     return self.draft is not None and self.draft.vad.rising
-                if event == "ready":
+                # Only the first authenticated voice_ready from the worker can
+                # change the budget. Local listening and previews are speculative.
+                if (
+                    event == "ready"
+                    and not ready
+                    and photo is None
+                    and not n
+                    and not started.is_set()
+                    and not limit.expired()
+                    and limit.when() is not None
+                    and loop.time() < limit.when()
+                ):
+                    ready = True
+                    limit.reschedule(requested + READY_REPLY_LIMIT)
+                    LOG.info("voice worker ready %.3f", loop.time() - requested)
+                if event in ("ready", "listening"):
                     if (
                         opens
                         and time.monotonic() < closes
@@ -660,7 +700,7 @@ class Conversation:
                         # The new child cannot invoke a tool before our acknowledgement.
                         if self.tts is synthesize and worker is not None:
                             extra["preview"] = lambda text: buffer.offer(group, text)
-                        phase("ready")
+                        phase("listening")
                 try:
                     async with limit:
                         answer = await self.agent.ask(
@@ -670,8 +710,17 @@ class Conversation:
                     if not limit.expired() or started.is_set() or n:
                         raise
                     self.draft = None
-                    LOG.warning("no response before first tool deadline")
-                    words.put_nowait(("Ответ не пришёл вовремя.", "sad"))
+                    LOG.warning(
+                        "no response before first tool deadline stage=%s elapsed=%.2f",
+                        "reply" if ready else "startup",
+                        loop.time() - requested,
+                    )
+                    message = (
+                        "Не успел закончить ответ за полминуты."
+                        if ready
+                        else "Ответ не пришёл вовремя."
+                    )
+                    words.put_nowait((message, "sad"))
                     words.put_nowait(None)
                     return
                 if photo and photo.get("mode") == "view" and answer:
@@ -862,6 +911,7 @@ class Conversation:
         self.follow_pcm.extend(pcm)
         state = self.follow_vad.feed(pcm)
         if state == "start":
+            self.camera_interrupted.set()
             self.quiet.clear()
             job, self.follow_task = self.follow_task, None
             if job and not job.done():
@@ -885,7 +935,7 @@ class Conversation:
                 LOG.warning("expired separate question")
                 continue
             LOG.info("answering separate question after %.2f", age)
-            self.submit((text, time.monotonic(), None), pcm=pcm)
+            self.submit((text, time.monotonic(), None, stamp - CANDIDATE), pcm=pcm)
             break
 
     async def abort(self):
@@ -911,6 +961,9 @@ class Conversation:
             return
         self.listening = False
         self.touched = time.monotonic()
+        self.camera_interrupted = asyncio.Event()
+        if self.follow:
+            self.camera_interrupted.set()
         self.task = asyncio.create_task(
             self.finish_turn(
                 bytes(self.pcm) if pcm is None else pcm, result, self.extended, self.prior, limit
@@ -1256,6 +1309,9 @@ def main():
     LOG.setLevel(logging.INFO)
     server = Service(cfg, ProfileAgent(STATE))
     LOG.info("starting")
+    from voice_camera_intent import warm
+
+    warm()
     voice = selected_voice()
     LOG.info("local speech selected speaker=%s model=%s", voice, _PRESETS[voice])
     web.run_app(server.app, host=cfg["host"], port=cfg["port"], print=None, access_log=None)
