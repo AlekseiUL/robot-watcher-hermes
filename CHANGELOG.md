@@ -2,6 +2,14 @@
 
 **English** · [Русский](CHANGELOG.ru.md)
 
+## Unreleased
+
+These changes run on the host. Watcher firmware stays at 1.8.6.
+
+- The bridge [checks worker readiness](docs/architecture.md#timing-and-recovery) separately from waiting for a reply. An acknowledged request can now finish after the old 11-second cutoff.
+- Ask in Russian for [one photo, a timed shot or a description](docs/camera.md). Follow-up questions can use the same saved image. The local classifier cannot authorize sharing a picture.
+- New online installations include the camera model. For an existing wizard installation, update the source, run `./setup.sh --camera-intent` and restart the bridge. See [first run](docs/first-run.md) for offline installation.
+
 ## 1.8.6-host.1
 
 The Watcher firmware stays at 1.8.6. This source release updates the host and setup tools.

@@ -20,8 +20,13 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 ROOT = Path(__file__).resolve().parents[1]
 BRIDGE = ROOT / "bridge"
 sys.path.insert(0, str(BRIDGE / "watcher_voice"))
+from voice_camera_intent import MODEL_FILES  # noqa: E402
 from warm_silero import _SHA56  # noqa: E402
 
+CAMERA_BASE = (
+    "https://huggingface.co/qdrant/paraphrase-multilingual-MiniLM-L12-v2-onnx-Q/"
+    "resolve/faf4aa4225822f3bc6376869cb1164e8e3feedd0/"
+)
 WHISPER_REV = "96ec4d9823e9d0211944172da35f9f29134af990"
 BASE_REV = "5359861c739e955e79d9a303bcbc70fb988958b1"
 BASE_SHA = "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"
@@ -351,6 +356,21 @@ def environment(state, wheels=None):
     if stamp.is_file() and not stamp.is_symlink() and stamp.read_text() == revision:
         if not subprocess.run(probe, capture_output=True).returncode:
             return exe
+    packages(exe, requirements, wheels)
+    command(
+        probe,
+        text(
+            "Python package check failed. See docs/first-run.md.",
+            "Ошибка проверки Python. См. docs/first-run.ru.md.",
+        ),
+    )
+    if stamp.is_symlink():
+        raise ValueError
+    stamp.write_text(revision)
+    return exe
+
+
+def packages(exe, requirements, wheels):
     print(
         text(
             "Installing isolated Python packages…",
@@ -364,6 +384,7 @@ def environment(state, wheels=None):
         "-m",
         "pip",
         "--isolated",
+        "--require-virtualenv",
         "--disable-pip-version-check",
         "install",
         "--no-input",
@@ -379,17 +400,53 @@ def environment(state, wheels=None):
             "Ошибка установки пакетов. Проверьте Python, локальные пакеты или сеть и повторите.",
         ),
     )
-    command(
-        probe,
-        text(
-            "Python package check failed. See docs/first-run.md.",
-            "Ошибка проверки Python. См. docs/first-run.ru.md.",
-        ),
-    )
-    if stamp.is_symlink():
+
+
+def camera_intent(state, args):
+    """Install and probe the local encoder in the wizard's bridge environment only."""
+    source = args.camera_model_dir
+    if args.offline and not (args.wheelhouse and source):
+        fail(
+            "Offline camera setup needs --wheelhouse and --camera-model-dir.",
+            "Для установки без сети нужны --wheelhouse и --camera-model-dir.",
+        )
+    if any(p and not p.is_dir() for p in (source, args.wheelhouse)):
         raise ValueError
-    stamp.write_text(revision)
-    return exe
+    env = protect(state / "host-env")
+    exe = env / "bin/python"
+    if (
+        not (env / ".watcher-owned").is_file()
+        or (env / ".watcher-owned").is_symlink()
+        or not (env / "pyvenv.cfg").is_file()
+        or (env / "bin").is_symlink()
+        or not executable(exe)
+    ):
+        fail(
+            "Use an existing wizard installation. See docs/camera.md.",
+            "Нужна установка через мастер. См. docs/camera.ru.md.",
+        )
+    folder = protect(state / "camera-model-v1", create=True)
+    for name, sha in MODEL_FILES.items():
+        spec = (name, sha, CAMERA_BASE + name)
+        model(folder, spec, source / name if source else None, offline=args.offline)
+    packages(exe, [BRIDGE / "requirements-camera.txt"], args.wheelhouse)
+    command(
+        [
+            exe,
+            "-I",
+            "-B",
+            "-c",
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "from voice_camera_intent import warm; sys.exit(warm() is None)",
+            BRIDGE / "watcher_voice",
+        ],
+        text(
+            "Local camera model check failed. See docs/camera.md.",
+            "Не удалось загрузить модель на компьютере. См. docs/camera.ru.md.",
+        ),
+        env={**os.environ, "WATCHER_STATE": str(state)},
+    )
+    print(text("Local camera intent model ready.", "Локальная модель команд камеры готова."))
 
 
 def build_server(state):
@@ -564,6 +621,11 @@ def install(args, state):
         )
     exists = os.path.lexists(state / SETTINGS)
     if exists:
+        if args.camera_model_dir:
+            fail(
+                "For an existing installation use --camera-intent with --camera-model-dir.",
+                "Для готовой установки используйте --camera-intent вместе с --camera-model-dir.",
+            )
         protect(state)
         current = saved(state / SETTINGS, check_paths=not args.configure)
         bind_identity(state, current)
@@ -660,8 +722,8 @@ def install(args, state):
         if not args.offline:
             print(
                 text(
-                    "Allow downloads of Python packages, Silero, Whisper and its source as needed.",
-                    "Понадобится загрузить пакеты Python, Silero, модель Whisper и при необходимости его исходники.",
+                    "Allow downloads of Python packages, Silero, MiniLM (~252 MB), Whisper and its source as needed.",
+                    "Понадобятся пакеты Python, Silero, MiniLM (около 252 МБ), Whisper и при необходимости его исходники.",
                 )
             )
         if (
@@ -677,6 +739,8 @@ def install(args, state):
         model(models, SPEECH, args.silero, offline=args.offline)
         model(models, RECOGNITION, args.whisper_model, offline=args.offline)
         environment(state, args.wheelhouse)
+        if not args.offline or args.camera_model_dir:
+            camera_intent(state, args)
         server = server or str(build_server(state))
         command(
             [server, "--help"],
@@ -791,6 +855,11 @@ def main(argv):
     modes.add_argument("--plan", action="store_true", help="Show the plan without creating files")
     modes.add_argument("--restore", action="store_true", help="Restore previous wizard settings")
     modes.add_argument(
+        "--camera-intent",
+        action="store_true",
+        help="Add the local camera model to an existing installation. Permits downloads unless --offline.",
+    )
+    modes.add_argument(
         "--configure", action="store_true", help="Change a saved profile or time zone"
     )
     parser.add_argument(
@@ -813,16 +882,37 @@ def main(argv):
     parser.add_argument("--whisper-server")
     parser.add_argument("--silero", type=Path)
     parser.add_argument("--whisper-model", type=Path)
+    parser.add_argument(
+        "--camera-model-dir",
+        type=Path,
+        help="Local folder with model_optimized.onnx and tokenizer.json",
+    )
     args = parser.parse_args(argv)
     LANG = args.lang
     state = location()
     if args.plan:
         print(
             text(
-                "Private Python environment, verified Silero 5.6 and Whisper base, local whisper-server, example notes. Uses an existing Hermes profile only if selected. No system install or board access.",
-                "Отдельное окружение Python, проверенные модели Silero 5.6 и Whisper base, локальный whisper-server и вымышленные заметки. Существующий профиль Hermes подключается по выбору. Систему и робота не меняю.",
+                "Private Python environment, verified Silero 5.6 and Whisper base, local whisper-server, example notes. Online installation includes MiniLM (~252 MB) for camera commands. Uses an existing Hermes profile only if selected. No system install or board access.",
+                "Отдельное окружение Python, проверенные модели Silero 5.6 и Whisper base, локальный whisper-server и вымышленные заметки. При установке из сети загружается MiniLM для команд камеры (около 252 МБ). Существующий профиль Hermes подключается по выбору. Систему и робота не меняю.",
             )
         )
+        return
+    if args.camera_intent:
+        if any(
+            v is not False and v is not None
+            for k, v in vars(args).items()
+            if k not in ("camera_intent", "camera_model_dir", "wheelhouse", "offline", "lang")
+        ):
+            fail(
+                "Use --camera-intent separately from host setup.",
+                "Запускайте --camera-intent отдельно от настройки компьютера.",
+            )
+        if not os.path.lexists(state / SETTINGS):
+            fail("Run setup first.", "Сначала запустите установку.")
+        with lock(protect(state)):
+            bind_identity(state, saved(state / SETTINGS, check_paths=False))
+            camera_intent(state, args)
         return
     if args.restore:
         if any(

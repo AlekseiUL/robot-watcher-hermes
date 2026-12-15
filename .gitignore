@@ -56,3 +56,4 @@ host-env/
 *.safetensors
 *.gguf
 *.aiff
+camera-model-v1/

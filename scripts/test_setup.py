@@ -108,6 +108,103 @@ class TestSetup(unittest.TestCase):
             host.commit(self.state, dict(self.cfg, secret="unexpected"))
         self.assertEqual(host.saved(self.file), self.cfg)
 
+    def test_new_install_camera_default_and_offline_compatibility(self):
+        offline = [
+            "--offline",
+            "--wheelhouse",
+            str(self.tmp),
+            "--silero",
+            "speech",
+            "--whisper-model",
+            "recognition",
+        ]
+        for index, (flags, expected) in enumerate(
+            (
+                ([], True),
+                (offline, False),
+                ([*offline, "--camera-model-dir", str(self.tmp)], True),
+            )
+        ):
+            with (
+                self.subTest(flags=flags),
+                patch.dict(os.environ, WATCHER_STATE=str(self.tmp / f"host-{index}")),
+                patch.object(host, "check_native"),
+                patch.object(host, "model"),
+                patch.object(host, "command"),
+                patch.object(host, "environment"),
+                patch.object(host, "camera_intent") as install,
+            ):
+                host.main(
+                    ["--install", "--local-only", "--whisper-server", sys.executable, *flags]
+                )
+                self.assertEqual(install.called, expected)
+                host.main(["--install", "--configure", "--timezone", "UTC"])
+                self.assertEqual(install.call_count, int(expected))
+
+    def test_explicit_camera_install_keeps_settings_and_uses_private_venv(self):
+        host.protect(self.state, create=True)
+        host.commit(self.state, self.profile("alpha"))
+        original = self.file.read_bytes()
+        env = host.protect(self.state / "host-env", create=True)
+        (env / "bin").mkdir()
+        (env / "bin/python").symlink_to(sys.executable)
+        (env / "pyvenv.cfg").touch()
+        source = self.tmp / "camera inputs"
+        source.mkdir()
+        files = {name: hashlib.sha256(name.encode()).hexdigest() for name in host.MODEL_FILES}
+        for name in files:
+            (source / name).write_bytes(name.encode())
+        args = [
+            "--camera-intent",
+            "--offline",
+            "--camera-model-dir",
+            str(source),
+            "--wheelhouse",
+            str(self.tmp),
+        ]
+        with self.assertRaises(host.Problem):
+            host.main(args)
+        (env / ".watcher-owned").touch()
+        target = self.state / "camera-model-v1"
+        with patch.object(host, "MODEL_FILES", files), patch.object(host, "command") as cmd:
+            host.main(args)
+            self.assertEqual(cmd.call_count, 2)
+            pip, probe = (call.args[0] for call in cmd.call_args_list)
+            self.assertEqual(pip[0], env / "bin/python")
+            self.assertEqual(probe[0], pip[0])
+            self.assertIn("--no-index", pip)
+            self.assertIn(host.BRIDGE / "requirements-camera.txt", pip)
+            self.assertEqual(cmd.call_args.kwargs["env"]["WATCHER_STATE"], str(self.state))
+            self.assertEqual(target.stat().st_mode & 0o777, 0o700)
+            for name, sha in files.items():
+                self.assertEqual(host.digest(target / name), sha)
+                self.assertEqual((target / name).stat().st_mode & 0o777, 0o600)
+            cmd.reset_mock()
+            (target / "tokenizer.json").write_bytes(b"bad")
+            with self.assertRaises(host.Problem):
+                host.main(args)
+            cmd.assert_not_called()
+        self.assertEqual(self.file.read_bytes(), original)
+        self.assertFalse((self.state / host.PREVIOUS).exists())
+
+    def test_camera_update_requires_existing_host_and_complete_offline_inputs(self):
+        with self.assertRaises(host.Problem):
+            host.main(["--camera-intent"])
+        self.assertFalse(self.state.exists())
+        host.protect(self.state, create=True)
+        host.commit(self.state, self.cfg)
+        for flags in (
+            ["--install"],
+            ["--profile", "beta"],
+            ["--offline"],
+            ["--offline", "--wheelhouse", str(self.tmp)],
+            ["--offline", "--camera-model-dir", str(self.tmp)],
+        ):
+            with self.subTest(flags=flags), self.assertRaises(host.Problem):
+                host.main(["--camera-intent", *flags])
+        self.assertEqual(host.saved(self.file), self.cfg)
+        self.assertFalse((self.state / "camera-model-v1").exists())
+
     def test_stale_previous_profile_can_be_restored(self):
         host.protect(self.state, create=True)
         host.commit(self.state, self.cfg)

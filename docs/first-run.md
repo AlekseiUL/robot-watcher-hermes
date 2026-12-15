@@ -27,6 +27,8 @@ The wizard creates a private environment under `~/.config/robot-watcher-hermes`,
 
 To select another private location, set `WATCHER_STATE` to an absolute path outside every Git checkout before setup. Keep that setting for future commands. If you have a manual pairing, keep using the [manual setup](setup.md) or choose a separate state directory. Do not start two recognizers on the same port.
 
+New online installations include [MiniLM for camera requests](camera.md) and its Python dependencies. The two model files add about 252 MB. For an **existing wizard installation**, update the checkout, stop the bridge between conversations, run `./setup.sh --camera-intent` and restart it with your usual options. Reusing the installation or changing the profile does not download the camera model.
+
 ## 3. Check sound before pairing
 
 ```bash
@@ -81,7 +83,7 @@ When ready, specify only the permissions you intend **before** the command. Use 
 
 ## Offline installation and recovery
 
-For offline setup, prepare Python wheels on a connected computer with the same OS, architecture and Python version. Supply a tested `whisper-server` and the two specific model files above. Set each variable to the local path of its file or directory. Use the interpreter that the wizard will select.
+For offline setup, prepare Python wheels on a connected computer with the same OS, architecture and Python version. Supply a tested `whisper-server` and the Silero and Whisper files listed above. Set each variable to the local path of its file or directory. Use the interpreter that the wizard will select.
 
 ```bash
 python3.13 -m pip download --only-binary=:all: -d "$WHEELS" -r bridge/requirements.txt -r bridge/requirements-voice.txt
@@ -91,6 +93,18 @@ On the offline host, supply the copied items.
 
 ```bash
 ./setup.sh --install --offline --local-only --wheelhouse "$WHEELS" --whisper-server "$SERVER" --whisper-model "$BASE_MODEL" --silero "$SILERO_MODEL"
+```
+
+For optional offline camera classification, also download the [two MiniLM files](setup.md#optional-camera-model) and these extra wheels on the connected computer.
+
+```bash
+python3.13 -m pip download --only-binary=:all: -d "$WHEELS" -r bridge/requirements-camera.txt
+```
+
+Copy the wheels and files to the offline host. Set `CAMERA_MODEL_DIR` to the folder containing both model files. On a fresh install, append `--camera-model-dir "$CAMERA_MODEL_DIR"` to the offline setup command above. For an existing wizard installation run the following instead, then restart the bridge.
+
+```bash
+./setup.sh --camera-intent --offline --camera-model-dir "$CAMERA_MODEL_DIR" --wheelhouse "$WHEELS"
 ```
 
 If an installation stops, correct the missing file or dependency and retry. Keep damaged files aside privately. If port 8090 is occupied, identify the process and use the manual guide for an existing listener. The wizard will not kill it. Do not send logs, model credentials, backups or the provisioning URL to support. See [security](../SECURITY.md).

@@ -1,10 +1,12 @@
-"""Literal camera requests from the paired Watcher. Never infer an action from model text."""
+"""Spoken camera requests from the paired Watcher. Never infer an action from model text."""
 
 from __future__ import annotations
 
 import asyncio
 import base64
 import io
+import os
+import hmac
 import json
 import re
 import secrets
@@ -303,7 +305,8 @@ def _frame_question(q, followup):
         (
             _ASK.match(q)
             or re.match(
-                r"^(?:на|во|в|у|с) (?:ней|нем|него|нее|них|этом|этой|первой|второй|последней)\b", q
+                r"^(?:на|во|в|у|с) (?:ней|нем|него|нее|них|этом|этой|первой|второй|последней)\b",
+                q,
             )
         )
         and (_READ.search(q) or _VISUAL.search(q))
@@ -311,6 +314,101 @@ def _frame_question(q, followup):
 
 
 def intent(text, *, followup=False):
+    """Only classify speech. A visual decision can never authorize sharing."""
+    from voice_camera_intent import classify, duration, model_root, _GUARD
+
+    old = _literal(text, followup=followup)
+    raw = " ".join(text.casefold().replace("ё", "е").split())
+    core, delay = duration(raw)
+    core = _PREFIX.sub("", core).strip(" ,.!?")
+    core = re.sub(r"^(?:ты )?не мог бы (?:ты )?", "можешь ", core)
+    # Convert a first-person present-tense wish, never reported speech.
+    core = re.sub(
+        r"^(?:я )?хочу чтобы ты (.*?)\b(сделал|сфотографировал|сфоткал)\b",
+        lambda m: m[1]
+        + {"сделал": "сделай", "сфотографировал": "сфотографируй", "сфоткал": "сфоткай"}[m[2]],
+        core,
+    )
+    if (
+        len(raw) > 370
+        or not core
+        or _SECRET.search(raw)
+        or _LINK.search(raw)
+        or (old and old[0] not in ("refuse", "view", "capture"))
+    ):
+        if old and old[1] and delay != 0:
+            return "refuse", False
+        return old
+    if raw.endswith(("…", "...", ",", "—")) or delay is None:
+        return ("refuse", False) if old and old[1] else old
+    # Follow-ups, archive operations and requests for work have their own
+    # policies. A visual classification cannot bypass any of them.
+    if _EXISTING.search(core):
+        return old if not (old and old[1]) else ("refuse", False)
+    if _STOP.search(re.sub(r"\bпотом\b(?= .+)", "", core)) or re.match(r"^потом\b", core):
+        return old if not (old and old[1]) else ("refuse", False)
+    if re.fullmatch(r"сфотографирую", core) and not delay:
+        return (
+            old
+            if not os.path.lexists(model_root()) or old != ("capture", True)
+            else classify("сфотографируй", False, old, False)
+        )
+    if old == ("view", False) and followup and not _FRAME_REF.search(core) and not delay:
+        # A request to look at the speaker again wins over an ambiguous
+        # question about the photograph discussed a moment earlier.
+        if not re.search(
+            r"\b(?:на меня|на нас|в камеру|через камеру|перед тобой|я держу|я показываю)\b", core
+        ):
+            return old
+    if _GUARD.search(core) or re.search(
+        r"\b(?:как (?:будет|по)|переведи на \w+ (?:сделай|сфотографир\w*)|"
+        r"^(?:прочти|прочитай|скажи|повтори|зачитай) (?:вслух )?(?:следующ\w*|текст|сделай|сфотографир\w*))\b",
+        core,
+    ):
+        return old if not (old and old[1]) else ("refuse", False)
+    core = re.sub(r"\b(\w+)-ка\b", r"\1", core)
+    # A finished statement followed by an independent request. Do not
+    # mine a fragment out of a quotation, negation or reported command.
+    tail = re.split(r"[.!?]\s+", core)[-1]
+    if tail != core:
+        preface = core[: -len(tail)]
+        if (
+            _WORK.search(preface)
+            or _REVIEW.search(preface)
+            or _FRAME_REF.search(preface)
+            or re.search(
+                r"\b(?:прочитай|запомни|вопрос|ответ|пример|повтор\w*|скажи|сказать|переве\w*|"
+                r"следующ\w*|инструкци\w*|текст\w*|друг\w*|предложени\w*|цитат\w*)\b",
+                preface,
+            )
+        ):
+            # Multi-sentence photo and analysis is handled as one whole.
+            if not (_SHOOT.match(_natural_photo_request(preface)) or _LOOK.match(preface)):
+                return old if not (old and old[1]) else ("refuse", False)
+    if tail != core and not _WORK.search(core) and not _FRAME_REF.search(core[: -len(tail)]):
+        final = classify(tail, False, None, False)
+        if final == ("capture", True):
+            return final
+    if _WORK.search(re.sub(r"\b(?:задач[уаеи]|на память)\b", "", core)):
+        return ("refuse", False) if old and old[1] else old
+    if not os.path.lexists(model_root()):
+        # Keep an offline or pre-upgrade host usable. Only allow a timer
+        # on an otherwise explicit single-frame command, never delivery.
+        if delay:
+            timed = _literal(core, followup=followup)
+            return timed if timed in (("capture", True), ("view", True)) else None
+        return old
+    decision = classify(core, followup, old, bool(_FRAME_REF.search(core)))
+    if decision:
+        if delay and not decision[1]:
+            return "refuse", False
+        return decision
+    if old and old[1]:
+        return "refuse", False
+    return old
+
+
+def _literal(text, *, followup=False):
     target = _delivery_ref(text)
     if target:
         return ("clarify" if target == "focus" and not followup else "telegram"), False
@@ -583,13 +681,54 @@ def photo_route(text, payload):
     return intent(text, followup=payload.get("followup") is True)
 
 
-async def prepare(text, session, recent):
+async def _shutter_time(seconds, ended, interrupted, connected):
+    """Wait within the owning voice task. Never reschedule after a disconnect."""
+    import logging
+
+    log = logging.getLogger("watcher.direct")
+    if ended is None:
+        ended = time.monotonic()
+    if not seconds and time.monotonic() - ended > 5:
+        return "Слишком поздно получил просьбу. Если кадр ещё нужен, попроси снять снова."
+    if seconds:
+        target = ended + seconds
+        remaining = target - time.monotonic()
+        log.info("camera timer seconds=%d remaining=%.3f", seconds, remaining)
+        if remaining > 0:
+            if interrupted is None:
+                await asyncio.sleep(remaining)
+            else:
+                try:
+                    await asyncio.wait_for(interrupted.wait(), remaining)
+                except TimeoutError:
+                    pass
+        # Endpoint detection may itself take ~1.2s for a one-second request.
+        # Never fire a stale queued command or make up a missed timer.
+        if time.monotonic() - target > 0.45:
+            return "Время для снимка уже прошло. Снимать с опозданием не стал."
+    if (
+        asyncio.current_task().cancelling()
+        or (connected and not connected())
+        or (interrupted and interrupted.is_set())
+    ):
+        return "Съёмку отменил."
+    log.info("camera dispatch delay=%d elapsed=%.3f", seconds, time.monotonic() - ended)
+    return None
+
+
+async def prepare(
+    text, session, recent, *, ended=None, interrupted=None, connected=None, view_key=None
+):
+    from voice_camera_intent import duration
+
+    if ended is None:
+        ended = time.monotonic()
     from voice_gallery import CHOOSE, UNAVAILABLE, label
 
     prior = recent.focused()
     gallery = recent.gallery
     browsing = bool(gallery and (gallery.browsing or prior))
-    decision = intent(text, followup=prior)
+    decision = await asyncio.to_thread(intent, text, followup=prior)
     query = _archive_query(text, browsing) if gallery and not (decision and decision[1]) else None
     if query:
         decision = query.mode, False
@@ -633,14 +772,27 @@ async def prepare(text, session, recent):
         recent.context = None
         return (
             None,
-            "Действие с камерой не выполнял. Можно отдельно попросить один снимок или описать то, что я вижу.",
+            "Камеру не включал. Тебе нужен новый снимок или разбор уже готового?",
         )
     if mode == "clarify" and not query:
         if gallery or recent.get() is not None:
             return None, "Уточни, что отправить. Если речь про снимок, назови его в команде."
         return None, "В этом разговоре нет свежего снимка. Ничего не отправлял."
     if fresh:
+        _, seconds = duration(text)
+        if seconds is None:
+            return None, "Уточни время снимка в секундах. Пока не снимал."
         recent.clear(blocked=True)
+        reason = await _shutter_time(seconds, ended, interrupted, connected)
+        if reason:
+            recent.last_command = "cancelled", False
+            return None, reason
+        if (
+            getattr(session, "stage", "ready") != "ready"
+            and hasattr(session, "discovered")
+            and isinstance(session.discovered, asyncio.Event)
+        ):
+            return None, "Камера пока не готова. Снимок не сделал."
         try:
             jpeg = verified(await asyncio.wait_for(session.capture(), 18))
         except Exception:
@@ -706,7 +858,10 @@ async def prepare(text, session, recent):
     else:
         jpeg = recent.get()
         if not jpeg:
-            return None, "В этом разговоре нет свежего снимка. Скажи «сделай фото», если он нужен."
+            return (
+                None,
+                "В этом разговоре нет свежего снимка. Скажи «сделай фото», если он нужен.",
+            )
     recent.in_focus = True
     if mode == "capture":
         if gallery:
@@ -724,6 +879,8 @@ async def prepare(text, session, recent):
         payload.update(archive=True, browsing=browsing)
     if mode == "view" and payload["followup"] and recent.context:
         payload["context"] = recent.context.copy()
+    if mode == "view" and not query and view_key is not None:
+        payload["view_tag"] = _view_tag(view_key, text, payload)
     return payload, None
 
 
@@ -799,10 +956,40 @@ def _decode(encoded):
     return verified(base64.b64decode(encoded, validate=True))
 
 
+def _view_tag(key, text, payload):
+    """Bind only a local view decision to the exact request on this worker's pipe."""
+    body = json.dumps(
+        [text, {k: v for k, v in payload.items() if k != "view_tag"}],
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    return hmac.digest(key, body, "sha256").hex()
+
+
+def _approved_view(request, payload):
+    # The Hermes Python may have no encoder. It gets a one-turn key from
+    # its launcher, not from a JSON field or from a model. No action
+    # involving another person, a destination or a file can use this path.
+    key = request.get("_watcher_view_key")
+    return (
+        payload.get("mode") == "view"
+        and "archive" not in payload
+        and isinstance(key, bytes)
+        and len(key) == 32
+        and isinstance(payload.get("view_tag"), str)
+        and hmac.compare_digest(
+            payload["view_tag"].encode(), _view_tag(key, request["text"], payload).encode()
+        )
+    )
+
+
 def handle(request):
     payload = request["watcher_photo"]
     action = payload["mode"]
-    route = photo_route(request["text"], payload)
+    if "view_tag" in payload:
+        route = ("view", False) if _approved_view(request, payload) else None
+    else:
+        route = photo_route(request["text"], payload)
     if (
         request.get("kind") != "direct_voice"
         or not route
